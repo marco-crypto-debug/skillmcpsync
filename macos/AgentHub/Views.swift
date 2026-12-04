@@ -1756,6 +1756,15 @@ public struct ProjectMemoryView: View {
                                     }
                                 }
                             }
+
+                            // Move all existing history records into a new archive file
+                            Button(action: {
+                                _ = client.archiveProjectHistory()
+                            }) {
+                                Label(L10n.tr(.btnArchiveHistory), systemImage: "archivebox")
+                            }
+                            .buttonStyle(.bordered)
+                            .help(L10n.tr(.btnArchiveHistory))
                         }
 
                         // Actions List

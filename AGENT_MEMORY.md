@@ -34,6 +34,15 @@
 
 ## 🕒 1. Episodic Action Timeline (以前的 Agent 做了些什麼)
 <!-- EPISODIC_LOG_START -->
+### 🔹 [2026-12-05T02:52:00.000Z] @DeepSeek-Harness
+- **Summary**: Added an **Archive History** action (CLI + macOS app button) that moves ALL existing episodic history records out of `AGENT_MEMORY.md` into a new append-only `AGENT_MEMORY_HISTORY.md` in the same project memory folder, leaving the working memory file clean.
+  - **Files Touched**: `src/core/project_memory.ts`, `src/commands/memory.ts`, `src/bin.ts`, `test/project_memory.test.ts`, `macos/AgentHub/{DaemonClient,Views,Localization}.swift`, `README.md`
+  - **Key Decisions**:
+    - `ProjectMemoryManager.archiveHistory()` extracts the content between `<!-- EPISODIC_LOG_START -->` and the next `---`/`## ` heading, appends it to `AGENT_MEMORY_HISTORY.md` under a timestamped `## 📦 Archived History — <ISO>` block, then clears the episodic section (marker preserved) and updates the Last Updated timestamp.
+    - Archive is **append-only** — repeated archives never overwrite earlier history.
+    - CLI: `skillmcpsync memory project archive [path]`.
+    - macOS app: `DaemonClient.archiveProjectHistory()` + an "封存歷史 / Archive History" button in the Episodic Timeline toolbar; localized in zh-Hant / zh-Hans / en.
+  - **Verification**: `npx tsc --noEmit` clean; `npm test` 64/64 pass (2 new archive tests: move+clear+append-only, empty case); `swiftc -target arm64-apple-macos13.0` clean; CLI end-to-end tested (3 records moved, main file cleared, archive contains them).
 ### 🔹 [2026-12-05T02:28:00.000Z] @DeepSeek-Harness
 - **Summary**: Combined shared memory and project memory into **one unified folder per project** under the user-selected memory root, so all of a project's memory is in one place for easy control.
   - **Files Touched**: `unified_memory_proposal.txt` (new), `src/core/{vault,project_memory}.ts`, `src/commands/memory.ts`, `src/bin.ts`, `test/project_memory.test.ts`, `macos/AgentHub/{DaemonClient,Views}.swift`, `README.md`

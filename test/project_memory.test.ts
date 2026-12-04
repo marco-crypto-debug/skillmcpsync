@@ -362,3 +362,69 @@ test('VaultManager: memoryDir redirects shared memory into the project folder', 
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+// ---------------------------------------------------------------------------
+// Archive history: move all episodic records into a new file
+// ---------------------------------------------------------------------------
+
+test('ProjectMemoryManager: archiveHistory moves all records to a new file and clears the section', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-archive-'));
+  const rootDir = path.join(tmpDir, 'memories');
+  const projectDir = path.join(tmpDir, 'app');
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  const mgr = new ProjectMemoryManager(projectDir, 'AGENT_MEMORY.md', { memoryRoot: rootDir });
+  mgr.initProject('App', false);
+  mgr.recordAction({ timestamp: '2026-12-01T00:00:00Z', agent: 'claude', summary: 'First action' });
+  mgr.recordAction({ timestamp: '2026-12-02T00:00:00Z', agent: 'cursor', summary: 'Second action' });
+
+  const before = mgr.readMemory();
+  assert.match(before, /First action/);
+  assert.match(before, /Second action/);
+
+  const result = mgr.archiveHistory();
+  assert.equal(result.archived, true);
+  // 1 initial @system entry from the template + 2 recorded actions
+  assert.equal(result.entries, 3);
+  assert.equal(fs.existsSync(result.archivePath), true);
+
+  const archive = fs.readFileSync(result.archivePath, 'utf8');
+  assert.match(archive, /First action/);
+  assert.match(archive, /Second action/);
+  assert.match(archive, /Archived History/);
+
+  // Main memory file no longer contains the records but keeps the marker
+  const after = mgr.readMemory();
+  assert.equal(after.includes('First action'), false);
+  assert.equal(after.includes('Second action'), false);
+  assert.match(after, /<!-- EPISODIC_LOG_START -->/);
+  // Other sectors are untouched
+  assert.match(after, /2\. Semantic Memory/);
+
+  // Second archive appends (append-only, never overwrites)
+  mgr.recordAction({ timestamp: '2026-12-03T00:00:00Z', agent: 'windsurf', summary: 'Third action' });
+  const result2 = mgr.archiveHistory();
+  assert.equal(result2.archived, true);
+  const archive2 = fs.readFileSync(result.archivePath, 'utf8');
+  assert.match(archive2, /First action/);
+  assert.match(archive2, /Third action/);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('ProjectMemoryManager: archiveHistory reports nothing to archive when empty', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-archive-empty-'));
+  const rootDir = path.join(tmpDir, 'memories');
+  const projectDir = path.join(tmpDir, 'app');
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  const mgr = new ProjectMemoryManager(projectDir, 'AGENT_MEMORY.md', { memoryRoot: rootDir });
+  mgr.initProject('App', false);
+  // Fresh template has one @system entry, so archive once first
+  mgr.archiveHistory();
+  const result = mgr.archiveHistory();
+  assert.equal(result.archived, false);
+  assert.equal(result.entries, 0);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

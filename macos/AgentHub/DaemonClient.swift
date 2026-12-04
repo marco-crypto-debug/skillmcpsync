@@ -534,6 +534,96 @@ public class DaemonClient: ObservableObject {
         }
     }
 
+    /// Moves ALL existing episodic history records out of AGENT_MEMORY.md into
+    /// AGENT_MEMORY_HISTORY.md in the same memory folder, leaving the episodic
+    /// section empty. The archive is append-only, so history is never lost.
+    @discardableResult
+    public func archiveProjectHistory() -> Bool {
+        let legacyPath = "\(currentProjectPath)/AGENT_MEMORY.md"
+        var memoryFile = legacyPath
+        if memoryRootPath != nil {
+            guard let dir = ensureCentralProjectDir(for: currentProjectPath) else {
+                showToast("⚠️ 無法建立記憶主資料夾")
+                return false
+            }
+            memoryFile = "\(dir)/AGENT_MEMORY.md"
+        }
+
+        guard let content = try? String(contentsOfFile: memoryFile, encoding: .utf8) else {
+            showToast("⚠️ 找不到 AGENT_MEMORY.md")
+            return false
+        }
+
+        let startMarker = "<!-- EPISODIC_LOG_START -->"
+        guard let startRange = content.range(of: startMarker) else {
+            showToast("⚠️ 找不到歷史區段標記")
+            return false
+        }
+        let afterStart = startRange.upperBound
+        let rest = String(content[afterStart...])
+
+        // The episodic section ends at the next horizontal rule or level-2 heading.
+        var endOffset = rest.count
+        if let sepRange = rest.range(of: "\n---") {
+            endOffset = rest.distance(from: rest.startIndex, to: sepRange.lowerBound)
+        }
+        if let h2Range = rest.range(of: "\n## ") {
+            let h2Offset = rest.distance(from: rest.startIndex, to: h2Range.lowerBound)
+            if h2Offset < endOffset { endOffset = h2Offset }
+        }
+
+        let history = String(rest.prefix(endOffset)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !history.isEmpty else {
+            showToast("ℹ️ 沒有可封存的歷史記錄")
+            return false
+        }
+
+        let entryCount = history.components(separatedBy: "\n").filter { $0.hasPrefix("### ") }.count
+        let dir = (memoryFile as NSString).deletingLastPathComponent
+        let archivePath = "\(dir)/AGENT_MEMORY_HISTORY.md"
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+
+        var archiveText = ""
+        if !FileManager.default.fileExists(atPath: archivePath) {
+            archiveText = "# 📦 Agent Memory History Archive\n\n> Archived episodic records moved out of `AGENT_MEMORY.md`.\n\n"
+        }
+        archiveText += "\n## 📦 Archived History — \(timestamp)\n\n\(history)\n"
+
+        do {
+            if FileManager.default.fileExists(atPath: archivePath) {
+                let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: archivePath))
+                handle.seekToEndOfFile()
+                if let data = archiveText.data(using: .utf8) { handle.write(data) }
+                handle.closeFile()
+            } else {
+                try archiveText.write(toFile: archivePath, atomically: true, encoding: .utf8)
+            }
+
+            // Clear the episodic section in the main memory file.
+            let prefix = String(content[..<afterStart])
+            let suffix = String(rest.dropFirst(endOffset))
+            var newContent = prefix + "\n" + suffix
+            if let regex = try? NSRegularExpression(pattern: "> \\*\\*最後更新時間 Last Updated\\*\\*: `[^`]*`") {
+                let range = NSRange(newContent.startIndex..., in: newContent)
+                newContent = regex.stringByReplacingMatches(
+                    in: newContent,
+                    range: range,
+                    withTemplate: "> **最後更新時間 Last Updated**: `\(timestamp)`"
+                )
+            }
+            try newContent.write(toFile: memoryFile, atomically: true, encoding: .utf8)
+
+            refreshProjectMemory()
+            addLog("✔ 已將 \(entryCount) 筆歷史記錄移至 \(archivePath)", isSuccess: true)
+            showToast("✔ 已封存 \(entryCount) 筆歷史記錄")
+            return true
+        } catch {
+            addLog("❌ 封存歷史失敗：\(error.localizedDescription)", isError: true)
+            showToast("⚠️ 封存歷史失敗")
+            return false
+        }
+    }
+
     // MARK: - Real System Scan (Zero Mock Data)
 
     public func refreshAll() async {

@@ -539,6 +539,63 @@ export class ProjectMemoryManager {
   }
 
   /**
+   * Moves ALL existing episodic history records out of AGENT_MEMORY.md into a
+   * separate archive file in the same memory folder, leaving the episodic
+   * section empty. This keeps the working memory file small and readable.
+   *
+   * The archive is append-only: each call adds a timestamped block, so history
+   * is never lost.
+   */
+  archiveHistory(archiveFilename = 'AGENT_MEMORY_HISTORY.md'): {
+    archived: boolean;
+    archivePath: string;
+    entries: number;
+    reason?: string;
+  } {
+    const memoryFile = this.getMemoryFilePath();
+    const archivePath = path.join(path.dirname(memoryFile), archiveFilename);
+
+    if (!fs.existsSync(memoryFile)) {
+      return { archived: false, archivePath, entries: 0, reason: 'memory file not found' };
+    }
+
+    let content = fs.readFileSync(memoryFile, 'utf8');
+    const startMarker = '<!-- EPISODIC_LOG_START -->';
+    const startIdx = content.indexOf(startMarker);
+    if (startIdx === -1) {
+      return { archived: false, archivePath, entries: 0, reason: 'episodic marker not found' };
+    }
+
+    const afterStart = startIdx + startMarker.length;
+    const rest = content.slice(afterStart);
+    // The episodic section ends at the next horizontal rule or level-2 heading.
+    const sepMatch = rest.match(/\n---\s*\n|\n##\s/);
+    const endIdx = sepMatch && sepMatch.index !== undefined ? afterStart + sepMatch.index : content.length;
+
+    const history = content.slice(afterStart, endIdx).trim();
+    if (!history) {
+      return { archived: false, archivePath, entries: 0, reason: 'no history to archive' };
+    }
+
+    const entryCount = (history.match(/^###\s/gm) || []).length;
+    const header = fs.existsSync(archivePath)
+      ? ''
+      : '# 📦 Agent Memory History Archive\n\n> Archived episodic records moved out of `AGENT_MEMORY.md`.\n\n';
+    const block = `\n## 📦 Archived History — ${new Date().toISOString()}\n\n${history}\n`;
+    fs.appendFileSync(archivePath, header + block, 'utf8');
+
+    // Clear the episodic section but keep the marker and the section separator.
+    content = content.slice(0, afterStart) + '\n' + content.slice(endIdx);
+    content = content.replace(
+      /> \*\*最後更新時間 Last Updated\*\*: `[^`]*`/,
+      () => `> **最後更新時間 Last Updated**: \`${new Date().toISOString()}\``
+    );
+    fs.writeFileSync(memoryFile, content, 'utf8');
+
+    return { archived: true, archivePath, entries: entryCount };
+  }
+
+  /**
    * Rule text injected into agent rule files. When centralized memory is
    * enabled it also points at the absolute canonical file path.
    */

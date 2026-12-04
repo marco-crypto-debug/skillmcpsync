@@ -24,6 +24,7 @@ import {
   memoryProjectInitCommand,
   memoryProjectLogCommand,
   memoryProjectReadCommand,
+  memoryArchiveCommand,
   memoryRootCommand,
   memoryProjectsCommand,
   memoryShowCommand,
@@ -341,6 +342,13 @@ projectMemCmd
   .description('Display the project AGENT_MEMORY.md file')
   .action((targetPath) => {
     memoryProjectReadCommand(targetPath);
+  });
+
+projectMemCmd
+  .command('archive [path]')
+  .description('Move all existing episodic history records into AGENT_MEMORY_HISTORY.md')
+  .action((targetPath) => {
+    memoryArchiveCommand(targetPath);
   });
 
 // directive (Project agent directive & guidelines)

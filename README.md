@@ -152,6 +152,7 @@ skillmcpsync sync
 | `skillmcpsync memory project init [path]` | Create the project's memory inside the memory root and symlink it into the project |
 | `skillmcpsync memory project log <summary> [path]` | Append an action to the project's centralized memory |
 | `skillmcpsync memory project read [path]` | Display the project's centralized memory |
+| `skillmcpsync memory project archive [path]` | Move all existing episodic history records into `AGENT_MEMORY_HISTORY.md` |
 
 ---
 

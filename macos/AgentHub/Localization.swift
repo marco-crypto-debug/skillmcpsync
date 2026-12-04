@@ -146,6 +146,7 @@ public struct L10n {
         case memoryRootTitle
         case memoryRootNotSet
         case btnChooseMemoryRoot
+        case btnArchiveHistory
         case memoryRootProjectsCount(Int)
 
         // OpenMemory & Recent Projects Enhanced Keys
@@ -694,6 +695,12 @@ public struct L10n {
                 case .traditionalChinese: return "選擇資料夾"
                 case .simplifiedChinese: return "选择文件夹"
                 case .english: return "Choose Folder"
+                }
+            case .btnArchiveHistory:
+                switch lang {
+                case .traditionalChinese: return "封存歷史"
+                case .simplifiedChinese: return "归档历史"
+                case .english: return "Archive History"
                 }
             case .memoryRootProjectsCount(let count):
                 switch lang {

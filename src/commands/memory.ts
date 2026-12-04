@@ -551,6 +551,25 @@ export function memoryProjectLogCommand(
   logger.success(`Logged action by @${pc.magenta(agent)} into: ${pc.bold(pc.cyan(mgr.getMemoryFilePath()))}`);
 }
 
+export function memoryArchiveCommand(targetDir?: string): void {
+  const root = requireMemoryRoot();
+  if (!root) return;
+
+  const dir = targetDir || process.cwd();
+  const mgr = new ProjectMemoryManager(dir, 'AGENT_MEMORY.md', { memoryRoot: root });
+  const result = mgr.archiveHistory();
+
+  if (!result.archived) {
+    logger.info(`沒有可封存的歷史記錄 (${result.reason || 'empty'})。`);
+    return;
+  }
+
+  logger.success(
+    `已將 ${result.entries} 筆歷史記錄移至新檔案：${pc.bold(pc.cyan(result.archivePath))}`
+  );
+  console.log(pc.dim(`主記憶檔歷史區段已清空：${mgr.getMemoryFilePath()}`));
+}
+
 export function memoryProjectReadCommand(targetDir?: string): void {
   const root = requireMemoryRoot();
   if (!root) return;
