@@ -1817,13 +1817,13 @@ public struct ProjectMemoryView: View {
                             .background(Color(NSColor.textBackgroundColor))
                             .cornerRadius(8)
                             .onAppear { loadRawEditorBuffer() }
-                            .onChange(of: selectedSector) { _, newValue in
+                            .onChange(of: selectedSector) { newValue in
                                 if newValue == 5 { loadRawEditorBuffer() }
                             }
-                            .onChange(of: client.currentProjectPath) { _, _ in
+                            .onChange(of: client.currentProjectPath) { _ in
                                 loadRawEditorBuffer()
                             }
-                            .onChange(of: client.projectMemoryRawText) { _, newValue in
+                            .onChange(of: client.projectMemoryRawText) { newValue in
                                 // Pick up async reloads only when the buffer is not yet bound to this project.
                                 if rawEditorLoadedFor != client.currentProjectPath || rawEditorText.isEmpty {
                                     rawEditorText = newValue

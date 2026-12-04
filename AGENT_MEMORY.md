@@ -21,7 +21,7 @@
 # 🧠 Project Agent Memory: skillmcpsync
 
 > **專案名稱 Project**: `skillmcpsync`  
-> **最後更新時間 Last Updated**: `2026-11-13T18:19:00.000Z`  
+> **最後更新時間 Last Updated**: `2026-12-05T01:57:00.000Z`  
 > **適用 Agents**: OpenCode, Claude Desktop, Claude Code, Cursor, Windsurf, Copilot
 
 ---
@@ -34,6 +34,17 @@
 
 ## 🕒 1. Episodic Action Timeline (以前的 Agent 做了些什麼)
 <!-- EPISODIC_LOG_START -->
+### 🔹 [2026-12-05T01:57:00.000Z] @DeepSeek-Harness (lead + 4 fixer subagents)
+- **Summary**: Full-repository bug audit and fix across TypeScript CLI/daemon/adapters, native macOS SwiftUI app, build/DMG packaging, and website; then repacked `dist/AgentHub.dmg`.
+  - **Files Touched**: `src/adapters/{base,opencode,antigravity,claude_code,claude_desktop,cursor,windsurf}.ts`, `src/commands/{apply,sync,memory,skill}.ts`, `src/core/{vault,git,secrets,config,skill_hub}.ts`, `src/sync/{daemon,sync_manager,discovery,file_lock}.ts`, `src/bin.ts`, `macos/AgentHub/{DaemonClient,Views,Models,Localization}.swift`, `build_dmg.sh`, `site/{index.html,app.js,styles.css}`, `package.json`, `.gitignore`, `README.md`, `test/{adapters,sync_manager}.test.ts`
+  - **Key Decisions**:
+    - **Root cause of the broken build**: commit `00f38d0` ("Prepare project for GitHub upload") accidentally deleted `src/adapters/opencode.ts` while `registry.ts`/`index.ts` still imported it, making HEAD unbuildable and failing 3 test files. Restored and committed separately (`9fb23c3`).
+    - **Security**: daemon now binds 127.0.0.1 with no wildcard CORS and requires a per-run bearer token (raw string, mode 0600, `~/.config/skillmcpsync/daemon-token`) on all POST endpoints; secrets are tokenized before persisting; memory read-modify-write is file-locked. Path traversal rejected in vault/adapter skill writes and `skill add/remove`.
+    - **Data safety**: adapters abort instead of overwriting malformed configs with `{}`; config/vault writes are atomic (temp + rename); `FileLock` only releases/expires locks it owns or whose PID is dead; skill-hub redirect harvests all dirs before deleting; broadcast sends tokenized servers.
+    - **Correctness**: fixed ignored `--no-backup/--no-push/--no-pull/--no-rules` (Commander sets `opts.X=false`), git spawn-failure status and missing-upstream ahead count, `.jsonc` comment preservation, Claude Desktop remote MCP round-trip, env unescape, `parseAsync`, memory `--version` validation.
+    - **macOS app**: sync watchdog + `defer isSyncing=false`, JSONC parsing, daemon connection status, real error reporting for memory/directive writes, consistent MCP toggles, path/security fixes, `onChange(of:perform:)` for macOS 13 compatibility.
+    - **Packaging**: universal binary (arm64+x86_64 via `lipo`), macOS 13.0 target, generated `AppIcon.icns`, ad-hoc codesign, `hdiutil verify`, bundled-CLI smoke test, source maps excluded, cleanup trap. DMG verified and mount-tested.
+  - **Verification**: `npx tsc --noEmit` clean; `npm test` 52/52 pass; `swiftc -target arm64-apple-macos13.0` clean; `./build_dmg.sh` exit 0 producing a 2.8 MB universal DMG.
 ### 🔹 [2026-11-14T15:28:30.000Z] @Antigravity
 - **Summary**: Replaced lossy N×M UTF-8 skill copy sync with a Canonical Skill Hub (`~/AgentHub/skills`) + native directory symlinks, official JSON skill manifests, and progressive-disclosure Cursor/Windsurf skill bridges
   - **Files Touched**: `skill_hub_sync_proposal.txt`, `src/core/skill_hub.ts`, `src/core/vault.ts`, `src/adapters/{base,antigravity,claude_code,opencode,cursor,windsurf}.ts`, `src/commands/{export,apply,skill,status}.ts`, `src/sync/sync_manager.ts`, `src/index.ts`, `macos/AgentHub/DaemonClient.swift`, `test/skill_hub.test.ts`
@@ -105,4 +116,10 @@
   - 測試 `sync_all_resources` 時務必隔離 `AdapterRegistry.getAll` 與 `XDG_CONFIG_HOME`，避免測試覆寫本機真實 Agent 設定。
   - 不要對目錄項目只呼叫 `Dirent.isDirectory()` 或只用 `fs.existsSync()` 判斷符號連結（斷裂 symlink 會讓 `existsSync` 回傳 `false`，隨後的 `mkdirSync` 會拋出 `EEXIST`）；務必使用 `resolveSkillDirEntry` (`lstatSync` + `statSync`)。
   - 不要將 `skills` 內容傳入 `SecretManager.findPlaceholders` 或 `resolveObject`，否則技能腳本內的 JS/Shell `${...}` 模板語法會被誤判為環境變數佔位符。
+  - **不要用 `git rm`/清理指令批次刪檔**：`00f38d0` 誤刪 `src/adapters/opencode.ts` 導致 HEAD 無法建置。刪檔前務必 `grep` 全專案 import，並在 CI 加入 `npm run build` 閘門。
+  - **Commander `--no-X` 旗標**：Commander 會把 `--no-backup` 設成 `opts.backup = false`，不是 `opts.noBackup`；讀錯會讓安全旗標完全失效。
+  - **`spawnSync` 失敗時 `res.status` 為 `null`**：`res.status ?? 0` 會把「git 不存在/被殺」誤判為成功；必須檢查 `res.error` 並回傳非零。
+  - **macOS 13 相容性**：`onChange(of:initial:_:)` 是 macOS 14+ API；若 `LSMinimumSystemVersion` 為 13.0，必須改用 `onChange(of:perform:)`。
+  - **Daemon 認證**：POST 端點需 `Authorization: Bearer <token>`，token 為純文字存於 `~/.config/skillmcpsync/daemon-token`（0600）；Swift app 會讀此檔。
+  - **打包驗證**：`./build_dmg.sh` 會編譯 arm64+x86_64 並 `lipo` 成 universal binary；建置後務必 `lipo -info`、`codesign -dv`、`hdiutil verify` 與掛載測試。
 <!-- REFLECTIVE_END -->
