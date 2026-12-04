@@ -143,6 +143,10 @@ public struct L10n {
         case btnLogAction
         case rawEditorTitle
         case btnSaveChanges
+        case memoryRootTitle
+        case memoryRootNotSet
+        case btnChooseMemoryRoot
+        case memoryRootProjectsCount(Int)
 
         // OpenMemory & Recent Projects Enhanced Keys
         case recentProjectsTitle
@@ -672,6 +676,30 @@ public struct L10n {
                 case .traditionalChinese: return "儲存變更"
                 case .simplifiedChinese: return "保存更改"
                 case .english: return "Save Changes"
+                }
+            case .memoryRootTitle:
+                switch lang {
+                case .traditionalChinese: return "記憶主資料夾 (Memory Root)"
+                case .simplifiedChinese: return "记忆主文件夹 (Memory Root)"
+                case .english: return "Memory Root"
+                }
+            case .memoryRootNotSet:
+                switch lang {
+                case .traditionalChinese: return "尚未選擇"
+                case .simplifiedChinese: return "尚未选择"
+                case .english: return "Not selected"
+                }
+            case .btnChooseMemoryRoot:
+                switch lang {
+                case .traditionalChinese: return "選擇資料夾"
+                case .simplifiedChinese: return "选择文件夹"
+                case .english: return "Choose Folder"
+                }
+            case .memoryRootProjectsCount(let count):
+                switch lang {
+                case .traditionalChinese: return "已管理 \(count) 個專案記憶"
+                case .simplifiedChinese: return "已管理 \(count) 个项目记忆"
+                case .english: return "\(count) project memories managed"
                 }
 
             // OpenMemory & Recent Projects Enhanced Keys

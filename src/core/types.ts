@@ -42,6 +42,12 @@ export interface ToolConfig {
   enabledAgents: string[];
   autoBackup: boolean;
   envFile: string;
+  /**
+   * User-selected "main folder" for centralized project memories.
+   * Undefined until the user explicitly chooses one; each project then gets a
+   * sub-folder named after the project inside this root.
+   */
+  memoryRootPath?: string;
 }
 
 export interface AgentStatus {

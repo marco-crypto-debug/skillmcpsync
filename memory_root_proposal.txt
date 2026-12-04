@@ -1,0 +1,107 @@
+================================================================================
+FEATURE PROPOSAL: Centralized Project Memory Root (集中式專案記憶主資料夾)
+================================================================================
+Author : DeepSeek-Harness (lead)
+Date   : 2026-12-05
+Status : Approved by user (design choices confirmed)
+
+--------------------------------------------------------------------------------
+1. PRODUCT DESIGN
+--------------------------------------------------------------------------------
+Problem
+  Today every project keeps its own AGENT_MEMORY.md inside the project root.
+  Memories are scattered across the filesystem, hard to back up, hard to browse,
+  and duplicated when the same project is opened from different paths.
+
+Goal
+  Let the user pick ONE "main folder" (memory root). Inside it, create one
+  sub-folder per project, named after the project. All of that project's memory
+  lives in that sub-folder. The project root keeps a symlink so existing agents
+  that read `AGENT_MEMORY.md` keep working, and the injected agent rules also
+  point at the absolute central path.
+
+User flow
+  1. First time a memory feature is used, the user MUST choose a main folder.
+     - macOS app: native NSOpenPanel folder picker (cannot be skipped).
+     - CLI: `skillmcpsync memory root set <path>` (interactive prompt if TTY).
+  2. The choice is persisted in `~/.config/skillmcpsync/config.json`
+     (`memoryRootPath`), shared by CLI and app.
+  3. `memory project init` creates `<root>/<projectName>/AGENT_MEMORY.md`,
+     writes `meta.json`, and creates a symlink `<project>/AGENT_MEMORY.md`
+     pointing at the central file.
+  4. `memory project log/read` operate on the central file.
+  5. `memory projects` lists every per-project memory folder.
+
+Layout
+  <memoryRoot>/
+    <projectName>/
+      AGENT_MEMORY.md      <- canonical memory (episodic/semantic/procedural/reflective)
+      meta.json            <- { name, projectPath, createdAt, updatedAt }
+    <anotherProject>/
+      ...
+
+--------------------------------------------------------------------------------
+2. TECHNICAL DESIGN
+--------------------------------------------------------------------------------
+2.1 Config (src/core/types.ts, src/core/config.ts)
+  - ToolConfig gains optional `memoryRootPath?: string`.
+  - No default is written: the value stays undefined until the user selects one.
+  - Helpers: getMemoryRootPath(), setMemoryRootPath(path), getSuggestedMemoryRoot()
+    (returns ~/AgentHub/memories only as a picker suggestion, never auto-applied).
+
+2.2 Core (src/core/project_memory.ts)
+  - New `MemoryRootManager`:
+      ensureRoot(), getProjectDir(name), getProjectMemoryFile(name),
+      listProjects(), sanitizeProjectName(name), resolveProjectName(projectPath)
+  - `ProjectMemoryManager` gains `options.memoryRoot?: string`.
+      getMemoryFilePath() -> central path when memoryRoot is set, else legacy path.
+      initProject() -> creates central dir + meta.json + symlink in project root.
+      readMemory()/recordAction()/updateSector() -> operate on central file.
+      injectAgentRules()/injectProjectDirective() -> rule text references the
+      absolute central path (in addition to the symlink).
+  - Project names are sanitized (no '/', '\\', '..', NUL, absolute) and
+    de-duplicated by appending a short hash of the project path when two
+    different projects share a basename.
+
+2.3 CLI (src/commands/memory.ts, src/bin.ts)
+  - `skillmcpsync memory root`            -> show current root + project count
+  - `skillmcpsync memory root set <path>` -> validate/create dir, persist
+  - `skillmcpsync memory projects`        -> list per-project memory folders
+  - `memory project init/log/read`        -> require a configured root; if unset,
+    print a clear error telling the user to run `memory root set <path>`.
+
+2.4 macOS app (macos/AgentHub/*.swift)
+  - DaemonClient: @Published memoryRootPath, load/save from config.json,
+    selectMemoryRoot() using NSOpenPanel, ensureMemoryRoot() that forces the
+    picker on first memory access, listMemoryProjects().
+  - ProjectMemoryView: "記憶主資料夾" card showing the current root with a
+    "選擇資料夾" button; first access triggers the picker automatically.
+  - refreshProjectMemory() reads the central file when a root is configured.
+
+2.5 Tests (test/project_memory.test.ts)
+  - unset root -> init refuses with actionable error
+  - set root -> central file + meta.json + project-root symlink created
+  - recordAction/updateSector write to the central file
+  - listProjects returns per-project folders
+  - project-name sanitization and basename collision handling
+  - legacy (no root) behavior unchanged
+
+2.6 Compatibility / migration
+  - If a project already has a real AGENT_MEMORY.md and a root is configured,
+    the existing file is MOVED into the central folder (content preserved) and
+    replaced by a symlink. A `.bak` is written first when autoBackup is on.
+  - If no root is configured, behavior is exactly as before (legacy mode).
+
+--------------------------------------------------------------------------------
+3. ACCEPTANCE CRITERIA
+--------------------------------------------------------------------------------
+  [ ] CLI refuses memory project init until a root is chosen.
+  [ ] `memory root set` persists and is visible to the app.
+  [ ] Per-project folder + AGENT_MEMORY.md + meta.json created.
+  [ ] Project root symlink resolves to the central file.
+  [ ] Injected rules mention the absolute central path.
+  [ ] `memory projects` lists all project folders.
+  [ ] macOS app forces a folder picker on first memory access.
+  [ ] All existing tests still pass; new tests cover the above.
+  [ ] App repacked (universal DMG) after the change.
+================================================================================

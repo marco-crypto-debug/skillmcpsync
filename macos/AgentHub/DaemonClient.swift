@@ -129,6 +129,9 @@ public class DaemonClient: ObservableObject {
     @Published public var recentProjects: [RecentProjectItem] = []
     @Published public var projectActions: [ProjectActionItem] = []
     @Published public var projectMemoryRawText: String = ""
+    /// User-selected centralized memory root (from ~/.config/skillmcpsync/config.json).
+    /// `nil` means no root is configured and the legacy in-project AGENT_MEMORY.md is used.
+    @Published public var memoryRootPath: String? = nil
     @Published public var currentProjectAudit: ProjectRuleAudit = ProjectRuleAudit()
     @Published public var currentSectors: ProjectCognitiveSectors = ProjectCognitiveSectors()
 
@@ -149,6 +152,7 @@ public class DaemonClient: ObservableObject {
 
     public init() {
         loadRecentProjects()
+        loadMemoryRootPath()
         refreshRealSystemState()
         Task { await checkDaemonConnection() }
     }
@@ -305,6 +309,229 @@ public class DaemonClient: ObservableObject {
         addOrUpdateRecent(path: newPath)
         refreshProjectMemory()
         addLog("📂 切換當前專案至：\(newPath)")
+    }
+
+    // MARK: - Centralized Memory Root (集中式記憶主資料夾)
+
+    /// Path of the shared CLI/app config file: ~/.config/skillmcpsync/config.json
+    /// (honours XDG_CONFIG_HOME, matching src/core/config.ts).
+    private var skillmcpsyncConfigPath: String {
+        let env = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let base: String
+        if let env = env, !env.isEmpty {
+            base = "\(env)/skillmcpsync"
+        } else {
+            base = "\(FileManager.default.homeDirectoryForCurrentUser.path)/.config/skillmcpsync"
+        }
+        return "\(base)/config.json"
+    }
+
+    /// Sanitizes a project name so it can safely be used as a single folder name
+    /// inside the centralized memory root. Mirrors `sanitizeProjectName` in
+    /// src/core/project_memory.ts.
+    public static func sanitizeProjectName(_ name: String) -> String {
+        var cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        cleaned = cleaned.replacingOccurrences(of: "/", with: "-")
+        cleaned = cleaned.replacingOccurrences(of: "\\", with: "-")
+        cleaned = cleaned.replacingOccurrences(of: "\0", with: "-")
+
+        var filtered = ""
+        for ch in cleaned {
+            if ch.isASCII && (ch.isLetter || ch.isNumber) {
+                filtered.append(ch)
+            } else if ch == "." || ch == "_" || ch == "-" || ch == " " {
+                filtered.append(ch)
+            } else if ch.unicodeScalars.count == 1,
+                      let scalar = ch.unicodeScalars.first,
+                      (0x4E00...0x9FFF).contains(scalar.value) {
+                filtered.append(ch)
+            } else {
+                filtered.append("-")
+            }
+        }
+
+        filtered = filtered.replacingOccurrences(of: "\\s+", with: "-", options: .regularExpression)
+        filtered = filtered.replacingOccurrences(of: "-+", with: "-", options: .regularExpression)
+        filtered = filtered.trimmingCharacters(in: CharacterSet(charactersIn: "-."))
+        return filtered.isEmpty ? "project" : filtered
+    }
+
+    /// Loads `memoryRootPath` from the shared config file (nil when absent/empty).
+    private func loadMemoryRootPath() {
+        let configPath = skillmcpsyncConfigPath
+        guard let data = FileManager.default.contents(atPath: configPath),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let root = json["memoryRootPath"] as? String,
+              !root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            memoryRootPath = nil
+            return
+        }
+        memoryRootPath = root
+    }
+
+    /// Persists the selected memory root into config.json while preserving every
+    /// other key, using an atomic temp-file + rename write.
+    public func saveMemoryRootPath(_ path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let resolved = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        let configPath = skillmcpsyncConfigPath
+        let configDir = (configPath as NSString).deletingLastPathComponent
+
+        do {
+            try FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
+
+            var json: [String: Any] = [:]
+            if let data = FileManager.default.contents(atPath: configPath),
+               let existing = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                json = existing
+            }
+            json["memoryRootPath"] = resolved
+
+            let outData = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
+            let tmpPath = "\(configPath).tmp-\(UUID().uuidString)"
+            try outData.write(to: URL(fileURLWithPath: tmpPath), options: .atomic)
+            if FileManager.default.fileExists(atPath: configPath) {
+                _ = try FileManager.default.replaceItemAt(
+                    URL(fileURLWithPath: configPath),
+                    withItemAt: URL(fileURLWithPath: tmpPath)
+                )
+            } else {
+                try FileManager.default.moveItem(atPath: tmpPath, toPath: configPath)
+            }
+
+            memoryRootPath = resolved
+            addLog("✔ 已設定記憶主資料夾：\(resolved)", isSuccess: true)
+        } catch {
+            addLog("❌ 儲存記憶主資料夾設定失敗：\(error.localizedDescription)", isError: true)
+            showToast("⚠️ 儲存記憶主資料夾設定失敗")
+        }
+    }
+
+    /// Opens a folder picker so the user can choose the centralized memory root.
+    public func selectMemoryRoot() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "選擇記憶主資料夾"
+        panel.message = "選擇一個資料夾，集中存放所有專案的 AGENT_MEMORY.md"
+
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let suggested = "\(home)/AgentHub/memories"
+        if FileManager.default.fileExists(atPath: suggested) {
+            panel.directoryURL = URL(fileURLWithPath: suggested)
+        } else if let current = memoryRootPath, !current.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: current)
+        }
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        saveMemoryRootPath(url.path)
+        refreshProjectMemory()
+        showToast("✔ 已設定記憶主資料夾")
+    }
+
+    /// Forces the folder picker on first use. Returns whether a root is now set.
+    @discardableResult
+    public func ensureMemoryRoot() -> Bool {
+        if let root = memoryRootPath?.trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty {
+            return true
+        }
+        selectMemoryRoot()
+        if let root = memoryRootPath?.trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    /// Returns `<root>/<sanitized project basename>` when a root is configured.
+    public func memoryProjectDir(for projectPath: String) -> String? {
+        guard let root = memoryRootPath?.trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty else {
+            return nil
+        }
+        let name = URL(fileURLWithPath: projectPath).lastPathComponent
+        return "\(root)/\(Self.sanitizeProjectName(name))"
+    }
+
+    /// Creates the central project folder (and meta.json) if needed, returning its path.
+    @discardableResult
+    private func ensureCentralProjectDir(for projectPath: String) -> String? {
+        guard let dir = memoryProjectDir(for: projectPath) else { return nil }
+        do {
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            let metaPath = "\(dir)/meta.json"
+            if !FileManager.default.fileExists(atPath: metaPath) {
+                let now = ISO8601DateFormatter().string(from: Date())
+                let meta: [String: Any] = [
+                    "name": URL(fileURLWithPath: projectPath).lastPathComponent,
+                    "folderName": (dir as NSString).lastPathComponent,
+                    "projectPath": projectPath,
+                    "createdAt": now,
+                    "updatedAt": now
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys]) {
+                    try? data.write(to: URL(fileURLWithPath: metaPath), options: .atomic)
+                }
+            }
+            return dir
+        } catch {
+            addLog("❌ 建立記憶主資料夾失敗：\(error.localizedDescription)", isError: true)
+            return nil
+        }
+    }
+
+    /// Lists project memory folders under the root that contain both
+    /// AGENT_MEMORY.md and meta.json.
+    public func listMemoryProjects() -> [(name: String, path: String, projectPath: String?)] {
+        guard let root = memoryRootPath?.trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty else {
+            return []
+        }
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: root) else { return [] }
+
+        var projects: [(name: String, path: String, projectPath: String?)] = []
+        for entry in entries where !entry.hasPrefix(".") {
+            let dir = "\(root)/\(entry)"
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { continue }
+            guard FileManager.default.fileExists(atPath: "\(dir)/AGENT_MEMORY.md"),
+                  FileManager.default.fileExists(atPath: "\(dir)/meta.json") else { continue }
+
+            var projectPath: String? = nil
+            if let data = FileManager.default.contents(atPath: "\(dir)/meta.json"),
+               let meta = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let p = meta["projectPath"] as? String, !p.isEmpty {
+                projectPath = p
+            }
+            projects.append((name: entry, path: dir, projectPath: projectPath))
+        }
+        return projects.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Saves the raw AGENT_MEMORY.md editor buffer to the central file when a
+    /// root is configured, otherwise to the legacy in-project file.
+    @discardableResult
+    public func saveProjectMemoryRaw(_ text: String) -> Bool {
+        let legacyPath = "\(currentProjectPath)/AGENT_MEMORY.md"
+        var targetPath = legacyPath
+        if memoryRootPath != nil {
+            guard let dir = ensureCentralProjectDir(for: currentProjectPath) else {
+                showToast("⚠️ 無法建立記憶主資料夾")
+                return false
+            }
+            targetPath = "\(dir)/AGENT_MEMORY.md"
+        }
+
+        do {
+            try text.write(toFile: targetPath, atomically: true, encoding: .utf8)
+            refreshProjectMemory()
+            return true
+        } catch {
+            addLog("❌ 寫入 \(targetPath) 失敗：\(error.localizedDescription)", isError: true)
+            showToast("⚠️ 儲存 AGENT_MEMORY.md 失敗")
+            return false
+        }
     }
 
     // MARK: - Real System Scan (Zero Mock Data)
@@ -913,7 +1140,12 @@ public class DaemonClient: ObservableObject {
         // Audit rules
         auditProjectRules(targetDir: targetDir)
 
-        let memPath = "\(targetDir)/AGENT_MEMORY.md"
+        let legacyMemPath = "\(targetDir)/AGENT_MEMORY.md"
+        var memPath = legacyMemPath
+        if let centralPath = memoryProjectDir(for: targetDir).map({ "\($0)/AGENT_MEMORY.md" }),
+           FileManager.default.fileExists(atPath: centralPath) {
+            memPath = centralPath
+        }
         guard FileManager.default.fileExists(atPath: memPath),
               let content = try? String(contentsOfFile: memPath, encoding: .utf8) else {
             projectActions = []
@@ -1763,7 +1995,17 @@ public class DaemonClient: ObservableObject {
 
     @discardableResult
     public func logProjectAction(agent: String, summary: String, files: String, decisions: String) -> Bool {
-        let memFile = "\(currentProjectPath)/AGENT_MEMORY.md"
+        let legacyMemFile = "\(currentProjectPath)/AGENT_MEMORY.md"
+        var memFile = legacyMemFile
+        if memoryRootPath != nil, let dir = ensureCentralProjectDir(for: currentProjectPath) {
+            memFile = "\(dir)/AGENT_MEMORY.md"
+            // Migrate legacy content on first centralized write so no history is lost.
+            if !FileManager.default.fileExists(atPath: memFile),
+               FileManager.default.fileExists(atPath: legacyMemFile),
+               let legacyContent = try? String(contentsOfFile: legacyMemFile, encoding: .utf8) {
+                try? legacyContent.write(toFile: memFile, atomically: true, encoding: .utf8)
+            }
+        }
         guard var content = try? String(contentsOfFile: memFile, encoding: .utf8) else {
             addLog("❌ 無法讀取 \(memFile)，操作日誌未寫入。", isError: true)
             showToast("⚠️ 無法讀取 AGENT_MEMORY.md，日誌未寫入")
@@ -1803,7 +2045,7 @@ public class DaemonClient: ObservableObject {
             return false
         }
         refreshProjectMemory()
-        addLog("✔ 已將 @\(agent) 的操作日誌記錄進 \(currentProjectPath)/AGENT_MEMORY.md", isSuccess: true)
+        addLog("✔ 已將 @\(agent) 的操作日誌記錄進 \(memFile)", isSuccess: true)
         return true
     }
 

@@ -1530,6 +1530,8 @@ public struct ProjectMemoryView: View {
     // Local buffer for the raw markdown editor so typing does not re-render the whole app per keystroke.
     @State private var rawEditorText: String = ""
     @State private var rawEditorLoadedFor: String = ""
+    // Number of project memory folders under the centralized memory root.
+    @State private var memoryProjectCount: Int = 0
 
     /// Shows a transient status toast that auto-clears after a few seconds.
     private func showStatusToast(_ message: String) {
@@ -1597,6 +1599,45 @@ public struct ProjectMemoryView: View {
                     }
                     .buttonStyle(.bordered)
                 }
+
+                // 1b. Centralized Memory Root Card
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Image(systemName: "externaldrive.badge.folder")
+                            .foregroundColor(.orange)
+                            .font(.headline)
+                        Text(L10n.tr(.memoryRootTitle))
+                            .font(.headline)
+                        Spacer()
+                        Button(action: {
+                            client.selectMemoryRoot()
+                            memoryProjectCount = client.listMemoryProjects().count
+                        }) {
+                            Label(L10n.tr(.btnChooseMemoryRoot), systemImage: "folder.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder.fill")
+                            .foregroundColor(.secondary)
+                        Text(client.memoryRootPath ?? L10n.tr(.memoryRootNotSet))
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundColor(client.memoryRootPath == nil ? .secondary : .primary)
+                            .textSelection(.enabled)
+                        Spacer()
+                        Text(L10n.tr(.memoryRootProjectsCount(memoryProjectCount)))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .padding()
+                .background(Color(NSColor.controlBackgroundColor))
+                .cornerRadius(12)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.orange.opacity(0.25), lineWidth: 1)
+                )
 
                 // 2. Recent Projects Quick Switcher Bar
                 RecentProjectsBar()
@@ -1797,14 +1838,11 @@ public struct ProjectMemoryView: View {
                                 .font(.headline)
                             Spacer()
                             Button(L10n.tr(.btnSaveChanges)) {
-                                let path = "\(client.currentProjectPath)/AGENT_MEMORY.md"
-                                do {
-                                    try rawEditorText.write(toFile: path, atomically: true, encoding: .utf8)
-                                    client.refreshProjectMemory()
+                                if client.saveProjectMemoryRaw(rawEditorText) {
                                     loadRawEditorBuffer()
                                     showStatusToast("✔ " + L10n.tr(.btnSaveChanges))
-                                } catch {
-                                    showStatusToast("❌ 儲存失敗: \(error.localizedDescription)")
+                                } else {
+                                    showStatusToast("❌ 儲存失敗，請檢查檔案權限")
                                 }
                             }
                             .buttonStyle(.borderedProminent)
@@ -1948,6 +1986,14 @@ public struct ProjectMemoryView: View {
         }
         .sheet(isPresented: $showingTemplateSheet) {
             NewProjectPromptTemplateSheet()
+        }
+        .onAppear {
+            memoryProjectCount = client.listMemoryProjects().count
+            // Force the folder picker on first use when no memory root is configured.
+            if (client.memoryRootPath ?? "").isEmpty {
+                _ = client.ensureMemoryRoot()
+                memoryProjectCount = client.listMemoryProjects().count
+            }
         }
     }
 }

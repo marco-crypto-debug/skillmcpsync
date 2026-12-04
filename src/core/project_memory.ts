@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { ProjectActionRecord, ProjectMemoryConfig, MemorySector } from './types.js';
+import { getMemoryRootPath } from './config.js';
 
 export const MANDATORY_AGENT_RULE = `
 # 🧠 AGENT MEMORY MANDATORY INSTRUCTION
@@ -9,6 +11,133 @@ export const MANDATORY_AGENT_RULE = `
 >    Review what previous agents did, active architectural decisions, and known gotchas.
 > 2. **AFTER completing tasks or making design choices**: Log your actions into the Episodic Action Timeline in \`AGENT_MEMORY.md\`.
 `.trim();
+
+/**
+ * Sanitizes a project name so it can safely be used as a single folder name
+ * inside the centralized memory root.
+ */
+export function sanitizeProjectName(name: string): string {
+  const cleaned = (name || '')
+    .trim()
+    .replace(/[/\\\0]/g, '-')
+    .replace(/[^A-Za-z0-9._\-\u4e00-\u9fff ]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '');
+  return cleaned || 'project';
+}
+
+export interface MemoryProjectInfo {
+  name: string;
+  dir: string;
+  memoryFile: string;
+  projectPath?: string;
+  updatedAt?: string;
+}
+
+/**
+ * Manages the user-selected "main folder" that holds one sub-folder per project.
+ * Layout: <root>/<projectName>/{AGENT_MEMORY.md, meta.json}
+ */
+export class MemoryRootManager {
+  private rootPath: string;
+
+  constructor(rootPath: string) {
+    this.rootPath = path.resolve(rootPath);
+  }
+
+  getRootPath(): string {
+    return this.rootPath;
+  }
+
+  ensureRoot(): void {
+    if (!fs.existsSync(this.rootPath)) {
+      fs.mkdirSync(this.rootPath, { recursive: true });
+    }
+  }
+
+  getProjectDir(projectName: string): string {
+    return path.join(this.rootPath, sanitizeProjectName(projectName));
+  }
+
+  getProjectMemoryFile(projectName: string, filename = 'AGENT_MEMORY.md'): string {
+    return path.join(this.getProjectDir(projectName), filename);
+  }
+
+  /**
+   * Resolves the folder for a project path. When two different projects share
+   * the same basename, a short hash of the absolute path is appended so their
+   * memories never collide.
+   */
+  resolveProjectDir(projectPath: string): { name: string; dir: string } {
+    const resolvedProject = path.resolve(projectPath);
+    const base = sanitizeProjectName(path.basename(resolvedProject));
+    const baseDir = path.join(this.rootPath, base);
+    const metaPath = path.join(baseDir, 'meta.json');
+
+    if (fs.existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        if (
+          meta &&
+          typeof meta.projectPath === 'string' &&
+          path.resolve(meta.projectPath) !== resolvedProject
+        ) {
+          const hash = crypto
+            .createHash('sha1')
+            .update(resolvedProject)
+            .digest('hex')
+            .slice(0, 6);
+          const name = `${base}-${hash}`;
+          return { name, dir: path.join(this.rootPath, name) };
+        }
+      } catch {
+        // Corrupt meta.json: fall through to the plain basename folder.
+      }
+    }
+
+    return { name: base, dir: baseDir };
+  }
+
+  listProjects(): MemoryProjectInfo[] {
+    if (!fs.existsSync(this.rootPath)) return [];
+    const entries = fs.readdirSync(this.rootPath, { withFileTypes: true });
+    const projects: MemoryProjectInfo[] = [];
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const dir = path.join(this.rootPath, entry.name);
+      const memoryFile = path.join(dir, 'AGENT_MEMORY.md');
+      if (!fs.existsSync(memoryFile)) continue;
+
+      let projectPath: string | undefined;
+      let updatedAt: string | undefined;
+      const metaPath = path.join(dir, 'meta.json');
+      if (fs.existsSync(metaPath)) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+          projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined;
+          updatedAt = typeof meta.updatedAt === 'string' ? meta.updatedAt : undefined;
+        } catch {
+          // ignore corrupt meta
+        }
+      }
+      if (!updatedAt) {
+        try {
+          updatedAt = fs.statSync(memoryFile).mtime.toISOString();
+        } catch {
+          // ignore
+        }
+      }
+
+      projects.push({ name: entry.name, dir, memoryFile, projectPath, updatedAt });
+    }
+
+    projects.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    return projects;
+  }
+}
+
 
 export function getProjectAgentDirective(projectName: string): string {
   return `
@@ -44,11 +173,29 @@ export class ProjectMemoryManager {
   private projectPath: string;
   private memoryFilePath: string;
   private filename: string;
+  private memoryRoot?: string;
 
-  constructor(projectPath: string = process.cwd(), filename = 'AGENT_MEMORY.md') {
+  constructor(
+    projectPath: string = process.cwd(),
+    filename = 'AGENT_MEMORY.md',
+    options: { memoryRoot?: string | null } = {}
+  ) {
     this.projectPath = path.resolve(projectPath);
     this.filename = filename;
-    this.memoryFilePath = path.join(this.projectPath, filename);
+    // `undefined` -> read the user's configured root; `null` -> force legacy mode.
+    const configuredRoot =
+      options.memoryRoot === undefined ? getMemoryRootPath() : options.memoryRoot;
+    this.memoryRoot = configuredRoot ? path.resolve(configuredRoot) : undefined;
+    this.memoryFilePath = this.computeMemoryFilePath();
+  }
+
+  private computeMemoryFilePath(): string {
+    if (!this.memoryRoot) {
+      return path.join(this.projectPath, this.filename);
+    }
+    const rootManager = new MemoryRootManager(this.memoryRoot);
+    const { dir } = rootManager.resolveProjectDir(this.projectPath);
+    return path.join(dir, this.filename);
   }
 
   getMemoryFilePath(): string {
@@ -59,15 +206,25 @@ export class ProjectMemoryManager {
     return this.projectPath;
   }
 
+  getMemoryRoot(): string | undefined {
+    return this.memoryRoot;
+  }
+
+  isCentralized(): boolean {
+    return Boolean(this.memoryRoot);
+  }
+
   /**
-   * Check if AGENT_MEMORY.md exists in this project.
+   * Check if the project's memory file exists (central or legacy location).
    */
   exists(): boolean {
     return fs.existsSync(this.memoryFilePath);
   }
 
   /**
-   * Initialize AGENT_MEMORY.md and inject mandatory reading rules into all coding agents.
+   * Initialize the project memory. When a centralized memory root is configured,
+   * the canonical file lives in `<root>/<projectName>/AGENT_MEMORY.md`, a
+   * `meta.json` is written, and the project root gets a symlink to it.
    */
   initProject(projectName?: string, injectRules = true): string {
     const pName = projectName || path.basename(this.projectPath);
@@ -76,9 +233,38 @@ export class ProjectMemoryManager {
       fs.mkdirSync(this.projectPath, { recursive: true });
     }
 
-    if (!fs.existsSync(this.memoryFilePath)) {
-      const template = this.generateInitialTemplate(pName);
-      fs.writeFileSync(this.memoryFilePath, template, 'utf8');
+    if (this.memoryRoot) {
+      const rootManager = new MemoryRootManager(this.memoryRoot);
+      rootManager.ensureRoot();
+      const { name, dir } = rootManager.resolveProjectDir(this.projectPath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+
+      const centralFile = path.join(dir, this.filename);
+      const legacyFile = path.join(this.projectPath, this.filename);
+
+      // Migrate an existing real (non-symlink) project memory into the root.
+      if (!fs.existsSync(centralFile) && fs.existsSync(legacyFile)) {
+        try {
+          const st = fs.lstatSync(legacyFile);
+          if (!st.isSymbolicLink()) {
+            fs.copyFileSync(legacyFile, centralFile);
+          }
+        } catch {
+          // ignore migration failure; a fresh template will be written below
+        }
+      }
+
+      if (!fs.existsSync(centralFile)) {
+        fs.writeFileSync(centralFile, this.generateInitialTemplate(pName), 'utf8');
+      }
+
+      this.memoryFilePath = centralFile;
+      this.writeProjectMeta(dir, name, pName);
+      this.ensureProjectSymlink(legacyFile, centralFile);
+    } else if (!fs.existsSync(this.memoryFilePath)) {
+      fs.writeFileSync(this.memoryFilePath, this.generateInitialTemplate(pName), 'utf8');
     }
 
     if (injectRules) {
@@ -88,12 +274,79 @@ export class ProjectMemoryManager {
     return this.memoryFilePath;
   }
 
+  private writeProjectMeta(dir: string, folderName: string, projectName: string): void {
+    const metaPath = path.join(dir, 'meta.json');
+    let createdAt = new Date().toISOString();
+    if (fs.existsSync(metaPath)) {
+      try {
+        const existing = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        if (existing && typeof existing.createdAt === 'string') {
+          createdAt = existing.createdAt;
+        }
+      } catch {
+        // ignore corrupt meta
+      }
+    }
+    const meta = {
+      name: projectName,
+      folderName,
+      projectPath: this.projectPath,
+      createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2) + '\n', 'utf8');
+  }
+
   /**
-   * Read the in-project AGENT_MEMORY.md file.
+   * Ensures `<project>/AGENT_MEMORY.md` is a symlink to the central file.
+   * Falls back to a pointer stub when symlinks are unavailable.
+   */
+  private ensureProjectSymlink(linkPath: string, targetPath: string): void {
+    try {
+      const st = fs.lstatSync(linkPath);
+      if (st.isSymbolicLink()) {
+        const current = fs.readlinkSync(linkPath);
+        const resolvedCurrent = path.resolve(path.dirname(linkPath), current);
+        if (resolvedCurrent === path.resolve(targetPath)) return;
+        fs.unlinkSync(linkPath);
+      } else {
+        // Preserve the original file as a backup before replacing it.
+        const backupPath = `${linkPath}.bak`;
+        if (!fs.existsSync(backupPath)) {
+          try {
+            fs.copyFileSync(linkPath, backupPath);
+          } catch {
+            // ignore backup failure
+          }
+        }
+        fs.unlinkSync(linkPath);
+      }
+    } catch {
+      // Link does not exist yet.
+    }
+
+    try {
+      fs.symlinkSync(targetPath, linkPath);
+    } catch {
+      // Symlinks unavailable: leave a human-readable pointer stub instead.
+      try {
+        fs.writeFileSync(
+          linkPath,
+          `# Project Memory (centralized)\n\nThis project's canonical memory now lives at:\n\n\`${targetPath}\`\n\nRead and update that file. A symlink could not be created on this filesystem.\n`,
+          'utf8'
+        );
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * Read the project memory file (central or legacy).
    */
   readMemory(): string {
     if (!fs.existsSync(this.memoryFilePath)) {
-      return `(No ${this.filename} found in ${this.projectPath}. Run 'skillmcpsync memory project init' to create one.)`;
+      return `(No ${this.filename} found at ${this.memoryFilePath}. Run 'skillmcpsync memory project init' to create one.)`;
     }
     return fs.readFileSync(this.memoryFilePath, 'utf8');
   }
@@ -164,6 +417,21 @@ export class ProjectMemoryManager {
   }
 
   /**
+   * Rule text injected into agent rule files. When centralized memory is
+   * enabled it also points at the absolute canonical file path.
+   */
+  private getMandatoryRuleText(): string {
+    if (!this.memoryRoot) return MANDATORY_AGENT_RULE;
+    return `${MANDATORY_AGENT_RULE}\n> 3. **Centralized memory root**: this project's canonical memory file is \`${this.memoryFilePath}\`. A symlink at the project root points to it.`;
+  }
+
+  private getProjectDirectiveText(projectName: string): string {
+    const base = getProjectAgentDirective(projectName);
+    if (!this.memoryRoot) return base;
+    return `${base}\n> 7. **集中式記憶主資料夾 (Centralized Memory Root)**：本專案記憶本體位於 \`${this.memoryFilePath}\`，專案根目錄的 \`AGENT_MEMORY.md\` 為指向它的符號連結。`;
+  }
+
+  /**
    * Automatically inject the mandatory instruction into:
    * 1. .cursorrules / .cursor/rules/
    * 2. CLAUDE.md
@@ -173,6 +441,7 @@ export class ProjectMemoryManager {
    */
   injectAgentRules(): { injected: string[] } {
     const injected: string[] = [];
+    const ruleText = this.getMandatoryRuleText();
 
     // 1. CLAUDE.md (for Claude Code CLI / Claude Desktop)
     const claudeMdPath = path.join(this.projectPath, 'CLAUDE.md');
@@ -194,7 +463,7 @@ export class ProjectMemoryManager {
     } else {
       fs.writeFileSync(
         mdcPath,
-        `---\ndescription: Mandatory instruction to read AGENT_MEMORY.md before working\nglobs: *\n---\n\n${MANDATORY_AGENT_RULE}\n`,
+        `---\ndescription: Mandatory instruction to read AGENT_MEMORY.md before working\nglobs: *\n---\n\n${ruleText}\n`,
         'utf8'
       );
     }
@@ -223,7 +492,7 @@ export class ProjectMemoryManager {
    */
   injectProjectDirective(targetProjectName?: string): { injected: string[] } {
     const projectName = targetProjectName || path.basename(this.projectPath) || 'Project';
-    const directive = getProjectAgentDirective(projectName);
+    const directive = this.getProjectDirectiveText(projectName);
     const injected: string[] = [];
 
     const appendProjectRule = (filePath: string) => {
@@ -299,13 +568,14 @@ export class ProjectMemoryManager {
 
   private appendRuleToFile(filePath: string, displayName: string): void {
     const ruleSignature = 'AGENT MEMORY MANDATORY INSTRUCTION';
+    const ruleText = this.getMandatoryRuleText();
     if (fs.existsSync(filePath)) {
       const existing = fs.readFileSync(filePath, 'utf8');
       if (!existing.includes(ruleSignature)) {
-        fs.appendFileSync(filePath, `\n\n${MANDATORY_AGENT_RULE}\n`, 'utf8');
+        fs.appendFileSync(filePath, `\n\n${ruleText}\n`, 'utf8');
       }
     } else {
-      fs.writeFileSync(filePath, `${MANDATORY_AGENT_RULE}\n`, 'utf8');
+      fs.writeFileSync(filePath, `${ruleText}\n`, 'utf8');
     }
   }
 

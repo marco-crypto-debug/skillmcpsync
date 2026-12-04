@@ -24,6 +24,44 @@ export function getDefaultEnvPath(): string {
   return path.join(getConfigDir(), '.env');
 }
 
+/**
+ * Suggested location for the centralized memory root. This is only a hint for
+ * the folder picker; it is never applied automatically because the user must
+ * explicitly choose the main folder on first use.
+ */
+export function getSuggestedMemoryRoot(): string {
+  return path.join(os.homedir(), 'AgentHub', 'memories');
+}
+
+/**
+ * Returns the configured centralized memory root, or undefined when the user
+ * has not chosen one yet.
+ */
+export function getMemoryRootPath(): string | undefined {
+  const configured = loadConfig().memoryRootPath;
+  if (!configured || typeof configured !== 'string' || !configured.trim()) {
+    return undefined;
+  }
+  return path.resolve(configured.trim());
+}
+
+/**
+ * Persists the user-selected memory root. Creates the directory if needed.
+ */
+export function setMemoryRootPath(memoryRootPath: string): string {
+  const resolved = path.resolve(memoryRootPath.trim());
+  if (!resolved) {
+    throw new Error('Memory root path must not be empty');
+  }
+  if (!fs.existsSync(resolved)) {
+    fs.mkdirSync(resolved, { recursive: true });
+  }
+  const config = loadConfig();
+  config.memoryRootPath = resolved;
+  saveConfig(config);
+  return resolved;
+}
+
 export function getDefaultConfig(): ToolConfig {
   return {
     vaultPath: getDefaultVaultPath(),

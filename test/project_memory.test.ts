@@ -7,7 +7,7 @@ import { ProjectMemoryManager } from '../src/core/project_memory.js';
 
 test('ProjectMemoryManager: initializes AGENT_MEMORY.md and injects agent rules', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-'));
-  const mgr = new ProjectMemoryManager(tmpDir);
+  const mgr = new ProjectMemoryManager(tmpDir, 'AGENT_MEMORY.md', { memoryRoot: null });
 
   const memFile = mgr.initProject('TestProject', true);
   assert.equal(fs.existsSync(memFile), true);
@@ -36,7 +36,7 @@ test('ProjectMemoryManager: initializes AGENT_MEMORY.md and injects agent rules'
 
 test('ProjectMemoryManager: records actions to episodic timeline', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-log-'));
-  const mgr = new ProjectMemoryManager(tmpDir);
+  const mgr = new ProjectMemoryManager(tmpDir, 'AGENT_MEMORY.md', { memoryRoot: null });
   mgr.initProject('LogProject');
 
   mgr.recordAction({
@@ -58,7 +58,7 @@ test('ProjectMemoryManager: records actions to episodic timeline', () => {
 
 test('ProjectMemoryManager: preserves $ replacement tokens and coexisting rules', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-safe-'));
-  const mgr = new ProjectMemoryManager(tmpDir);
+  const mgr = new ProjectMemoryManager(tmpDir, 'AGENT_MEMORY.md', { memoryRoot: null });
   mgr.initProject('SafeProj', true);
   mgr.injectProjectDirective('SafeProj');
   mgr.injectAgentRules();
@@ -85,4 +85,143 @@ test('ProjectMemoryManager: preserves $ replacement tokens and coexisting rules'
   assert.equal(mem.includes('Cost formula uses $$100 and match token $& literally.'), true);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// Centralized memory root (user-selected main folder, one sub-folder/project)
+// ---------------------------------------------------------------------------
+
+import {
+  MemoryRootManager,
+  sanitizeProjectName,
+} from '../src/core/project_memory.js';
+import { getMemoryRootPath, setMemoryRootPath } from '../src/core/config.js';
+
+test('MemoryRootManager: sanitizes project names safely', () => {
+  assert.equal(sanitizeProjectName('My Project'), 'My-Project');
+  assert.equal(sanitizeProjectName('../../etc/passwd'), 'etc-passwd');
+  assert.equal(sanitizeProjectName('a/b\\c'), 'a-b-c');
+  assert.equal(sanitizeProjectName(''), 'project');
+  assert.equal(sanitizeProjectName('..'), 'project');
+  assert.equal(sanitizeProjectName('專案名稱'), '專案名稱');
+});
+
+test('ProjectMemoryManager: centralized root creates per-project folder, meta.json and symlink', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-root-'));
+  const rootDir = path.join(tmpDir, 'memories');
+  const projectDir = path.join(tmpDir, 'my-app');
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  const mgr = new ProjectMemoryManager(projectDir, 'AGENT_MEMORY.md', { memoryRoot: rootDir });
+  const memFile = mgr.initProject('My App', false);
+
+  // Canonical file lives under <root>/<projectName>/
+  assert.equal(memFile, path.join(rootDir, 'my-app', 'AGENT_MEMORY.md'));
+  assert.equal(fs.existsSync(memFile), true);
+  assert.match(fs.readFileSync(memFile, 'utf8'), /Project Agent Memory: My App/);
+
+  // meta.json records the project path
+  const meta = JSON.parse(fs.readFileSync(path.join(rootDir, 'my-app', 'meta.json'), 'utf8'));
+  assert.equal(meta.projectPath, projectDir);
+  assert.equal(meta.name, 'My App');
+
+  // Project root gets a symlink pointing at the central file
+  const linkPath = path.join(projectDir, 'AGENT_MEMORY.md');
+  assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync(linkPath), fs.realpathSync(memFile));
+
+  // listProjects sees it
+  const projects = new MemoryRootManager(rootDir).listProjects();
+  assert.equal(projects.length, 1);
+  assert.equal(projects[0].name, 'my-app');
+  assert.equal(projects[0].projectPath, projectDir);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('ProjectMemoryManager: recordAction and updateSector write to the central file', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-root-log-'));
+  const rootDir = path.join(tmpDir, 'memories');
+  const projectDir = path.join(tmpDir, 'app');
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  const mgr = new ProjectMemoryManager(projectDir, 'AGENT_MEMORY.md', { memoryRoot: rootDir });
+  mgr.initProject('App', false);
+  mgr.recordAction({
+    timestamp: '2026-12-05T00:00:00Z',
+    agent: 'claude-code',
+    summary: 'Centralized memory works',
+  });
+  mgr.updateSector('semantic', 'Centralized root is the source of truth.');
+
+  const central = fs.readFileSync(path.join(rootDir, 'app', 'AGENT_MEMORY.md'), 'utf8');
+  assert.match(central, /Centralized memory works/);
+  assert.match(central, /Centralized root is the source of truth/);
+
+  // The project-root symlink resolves to the same content
+  const viaLink = fs.readFileSync(path.join(projectDir, 'AGENT_MEMORY.md'), 'utf8');
+  assert.equal(viaLink, central);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('ProjectMemoryManager: migrates an existing project memory into the root', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-migrate-'));
+  const rootDir = path.join(tmpDir, 'memories');
+  const projectDir = path.join(tmpDir, 'legacy');
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(projectDir, 'AGENT_MEMORY.md'),
+    '# Legacy memory\n\nImportant historical decision.\n',
+    'utf8'
+  );
+
+  const mgr = new ProjectMemoryManager(projectDir, 'AGENT_MEMORY.md', { memoryRoot: rootDir });
+  const memFile = mgr.initProject('Legacy', false);
+
+  assert.match(fs.readFileSync(memFile, 'utf8'), /Important historical decision/);
+  assert.equal(fs.lstatSync(path.join(projectDir, 'AGENT_MEMORY.md')).isSymbolicLink(), true);
+  // Original content preserved as a backup
+  assert.equal(fs.existsSync(path.join(projectDir, 'AGENT_MEMORY.md.bak')), true);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('ProjectMemoryManager: basename collisions get a hash suffix', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-collide-'));
+  const rootDir = path.join(tmpDir, 'memories');
+  const projectA = path.join(tmpDir, 'one', 'app');
+  const projectB = path.join(tmpDir, 'two', 'app');
+  fs.mkdirSync(projectA, { recursive: true });
+  fs.mkdirSync(projectB, { recursive: true });
+
+  const mgrA = new ProjectMemoryManager(projectA, 'AGENT_MEMORY.md', { memoryRoot: rootDir });
+  const fileA = mgrA.initProject('App A', false);
+  const mgrB = new ProjectMemoryManager(projectB, 'AGENT_MEMORY.md', { memoryRoot: rootDir });
+  const fileB = mgrB.initProject('App B', false);
+
+  assert.notEqual(fileA, fileB);
+  assert.equal(path.basename(path.dirname(fileA)), 'app');
+  assert.match(path.basename(path.dirname(fileB)), /^app-[0-9a-f]{6}$/);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('config: memory root is unset by default and persists after selection', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'proj-mem-config-'));
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = tmpDir;
+  try {
+    assert.equal(getMemoryRootPath(), undefined);
+
+    const chosen = path.join(tmpDir, 'my-memories');
+    const resolved = setMemoryRootPath(chosen);
+    assert.equal(resolved, path.resolve(chosen));
+    assert.equal(fs.existsSync(chosen), true);
+    assert.equal(getMemoryRootPath(), path.resolve(chosen));
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -145,6 +145,34 @@ skillmcpsync sync
 | `skillmcpsync memory conflicts` | Inspect write conflict events and resolution strategies |
 | `skillmcpsync memory history` | View audit trail of memory operations |
 | `skillmcpsync memory acl` | Inspect or grant access control permissions per agent and namespace |
+| `skillmcpsync memory root` | Show the centralized memory root (main folder) and project count |
+| `skillmcpsync memory root set <path>` | Choose/change the main folder that stores one memory sub-folder per project |
+| `skillmcpsync memory projects` | List every per-project memory folder under the memory root |
+| `skillmcpsync memory project init [path]` | Create the project's memory inside the memory root and symlink it into the project |
+| `skillmcpsync memory project log <summary> [path]` | Append an action to the project's centralized memory |
+| `skillmcpsync memory project read [path]` | Display the project's centralized memory |
+
+---
+
+## 🗂 Centralized Project Memory Root
+
+Instead of scattering `AGENT_MEMORY.md` across every project, you can choose **one main folder** (the *memory root*). Each project then gets its own sub-folder named after the project:
+
+```
+<memoryRoot>/
+  my-app/
+    AGENT_MEMORY.md      # canonical memory (episodic / semantic / procedural / reflective)
+    meta.json            # { name, folderName, projectPath, createdAt, updatedAt }
+  another-project/
+    AGENT_MEMORY.md
+    meta.json
+```
+
+- **First use requires a choice**: the CLI refuses `memory project init` until you run `skillmcpsync memory root set <path>`; the macOS app forces a native folder picker the first time you open the memory view.
+- **Agents keep working**: the project root gets a symlink `AGENT_MEMORY.md` → the central file, and the injected agent rules also reference the absolute central path.
+- **Migration**: an existing in-project `AGENT_MEMORY.md` is copied into the root (with a `.bak` backup) and replaced by the symlink.
+- **Collision-safe**: two projects with the same folder name get a short hash suffix (`app-1a2b3c`).
+- The choice is stored in `~/.config/skillmcpsync/config.json` (`memoryRootPath`) and shared by the CLI and the macOS app.
 
 ---
 

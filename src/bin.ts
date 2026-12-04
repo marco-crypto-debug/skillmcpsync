@@ -24,6 +24,8 @@ import {
   memoryProjectInitCommand,
   memoryProjectLogCommand,
   memoryProjectReadCommand,
+  memoryRootCommand,
+  memoryProjectsCommand,
   memoryDirectiveCommand,
 } from './commands/memory.js';
 import {
@@ -272,6 +274,28 @@ memoryCmd
 const projectMemCmd = memoryCmd
   .command('project')
   .description('Manage in-project AGENT_MEMORY.md and inject mandatory agent rules');
+
+// centralized memory root (user-selected main folder with one sub-folder per project)
+const memoryRootCmd = memoryCmd
+  .command('root [path]')
+  .description('Show or set the centralized memory root (main folder) that holds one sub-folder per project')
+  .action((targetPath) => {
+    memoryRootCommand({ path: targetPath });
+  });
+
+memoryRootCmd
+  .command('set <path>')
+  .description('Choose/change the main folder that stores one memory sub-folder per project')
+  .action((targetPath) => {
+    memoryRootCommand({ path: targetPath });
+  });
+
+memoryCmd
+  .command('projects')
+  .description('List every per-project memory folder under the configured memory root')
+  .action(() => {
+    memoryProjectsCommand();
+  });
 
 projectMemCmd
   .command('init [path]')

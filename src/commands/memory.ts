@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig } from '../core/config.js';
+import { loadConfig, getMemoryRootPath, setMemoryRootPath, getSuggestedMemoryRoot } from '../core/config.js';
 import { VaultManager } from '../core/vault.js';
 import {
   AccessControl,
@@ -9,7 +9,11 @@ import {
   AgentMemorySession,
 } from '../core/memory.js';
 import { Permission, ConflictStrategy } from '../core/types.js';
-import { ProjectMemoryManager, getProjectAgentDirective } from '../core/project_memory.js';
+import {
+  ProjectMemoryManager,
+  MemoryRootManager,
+  getProjectAgentDirective,
+} from '../core/project_memory.js';
 import { logger } from '../utils/logger.js';
 import pc from 'picocolors';
 
@@ -341,15 +345,89 @@ export function memoryExportMarkdownCommand(
   console.log(pc.dim(`Includes ${Object.keys(pool.getAllEntries()).length} shared entries, blackboard state & agent scratchpads.`));
 }
 
+/**
+ * Returns the configured centralized memory root or prints an actionable error
+ * and returns undefined. The user must explicitly choose the main folder first.
+ */
+function requireMemoryRoot(): string | undefined {
+  const root = getMemoryRootPath();
+  if (!root) {
+    logger.error('尚未選擇記憶主資料夾 (No memory root selected).');
+    console.log(
+      pc.yellow('請先選擇一個主資料夾，之後每個專案會在裡面建立以專案名稱命名的子資料夾：')
+    );
+    console.log(pc.cyan(`  skillmcpsync memory root set "${getSuggestedMemoryRoot()}"`));
+    console.log(pc.dim('或執行 `skillmcpsync memory root set <你的資料夾路徑>`。'));
+    return undefined;
+  }
+  return root;
+}
+
+/**
+ * `memory root` — show the current centralized memory root and project count.
+ * `memory root set <path>` — choose/change the main folder.
+ */
+export function memoryRootCommand(options: { path?: string } = {}): void {
+  if (options.path) {
+    const resolved = setMemoryRootPath(options.path);
+    logger.success(`已設定記憶主資料夾 (Memory root): ${pc.bold(pc.cyan(resolved))}`);
+    console.log(pc.dim('每個專案將在此資料夾下建立以專案名稱命名的子資料夾。'));
+    return;
+  }
+
+  const root = getMemoryRootPath();
+  if (!root) {
+    logger.info('尚未設定記憶主資料夾 (No memory root configured).');
+    console.log(pc.yellow('請執行：'));
+    console.log(pc.cyan(`  skillmcpsync memory root set "${getSuggestedMemoryRoot()}"`));
+    return;
+  }
+
+  const manager = new MemoryRootManager(root);
+  const projects = manager.listProjects();
+  logger.header(`記憶主資料夾 (Memory Root): ${pc.cyan(root)}`);
+  console.log(pc.dim(`已建立 ${projects.length} 個專案記憶資料夾。`));
+  logger.divider();
+}
+
+/**
+ * `memory projects` — list every per-project memory folder under the root.
+ */
+export function memoryProjectsCommand(): void {
+  const root = requireMemoryRoot();
+  if (!root) return;
+
+  const manager = new MemoryRootManager(root);
+  const projects = manager.listProjects();
+
+  logger.header(`專案記憶資料夾 (Project Memory Folders) — ${pc.cyan(root)}`);
+  if (projects.length === 0) {
+    logger.info('尚無任何專案記憶資料夾。執行 `skillmcpsync memory project init` 建立。');
+    return;
+  }
+
+  for (const project of projects) {
+    console.log(
+      `${pc.bold(pc.green(project.name))}  ${pc.dim(project.projectPath || '(unknown project path)')}`
+    );
+    console.log(pc.dim(`  ${project.memoryFile}`));
+  }
+  logger.divider();
+}
+
 export function memoryProjectInitCommand(
   targetDir?: string,
   options: { name?: string; rules?: boolean } = {}
 ): void {
+  const root = requireMemoryRoot();
+  if (!root) return;
+
   const dir = targetDir || process.cwd();
-  const mgr = new ProjectMemoryManager(dir);
+  const mgr = new ProjectMemoryManager(dir, 'AGENT_MEMORY.md', { memoryRoot: root });
   const filePath = mgr.initProject(options.name, options.rules !== false);
 
   logger.success(`Initialized Project Memory in: ${pc.bold(pc.cyan(filePath))}`);
+  console.log(pc.dim(`Centralized under memory root: ${pc.cyan(root)}`));
   console.log(pc.dim('Injected mandatory reading rules into .cursorrules, CLAUDE.md, .windsurfrules, and .opencode/rules/'));
   console.log(pc.green('All agents will now read AGENT_MEMORY.md before starting work!'));
 }
@@ -359,8 +437,11 @@ export function memoryProjectLogCommand(
   targetDir?: string,
   options: { agent?: string; files?: string; decisions?: string } = {}
 ): void {
+  const root = requireMemoryRoot();
+  if (!root) return;
+
   const dir = targetDir || process.cwd();
-  const mgr = new ProjectMemoryManager(dir);
+  const mgr = new ProjectMemoryManager(dir, 'AGENT_MEMORY.md', { memoryRoot: root });
   const agent = options.agent || 'agent';
   const files = options.files ? options.files.split(',').map((s) => s.trim()) : undefined;
 
@@ -376,8 +457,11 @@ export function memoryProjectLogCommand(
 }
 
 export function memoryProjectReadCommand(targetDir?: string): void {
+  const root = requireMemoryRoot();
+  if (!root) return;
+
   const dir = targetDir || process.cwd();
-  const mgr = new ProjectMemoryManager(dir);
+  const mgr = new ProjectMemoryManager(dir, 'AGENT_MEMORY.md', { memoryRoot: root });
   const content = mgr.readMemory();
 
   logger.header(`Project Memory: ${pc.cyan(mgr.getMemoryFilePath())}`);

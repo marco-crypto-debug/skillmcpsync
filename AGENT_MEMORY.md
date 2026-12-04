@@ -34,6 +34,16 @@
 
 ## 🕒 1. Episodic Action Timeline (以前的 Agent 做了些什麼)
 <!-- EPISODIC_LOG_START -->
+### 🔹 [2026-12-05T02:18:00.000Z] @DeepSeek-Harness (lead + swift-memroot)
+- **Summary**: Added the **Centralized Project Memory Root** feature — the user picks one main folder, and every project gets a sub-folder named after it holding that project's `AGENT_MEMORY.md` + `meta.json`; the project root keeps a symlink and injected rules reference the absolute central path.
+  - **Files Touched**: `memory_root_proposal.txt` (new), `src/core/{types,config,project_memory}.ts`, `src/commands/memory.ts`, `src/bin.ts`, `test/project_memory.test.ts`, `macos/AgentHub/{DaemonClient,Views,Localization}.swift`, `README.md`
+  - **Key Decisions**:
+    - **No default root**: `memoryRootPath` stays undefined until the user explicitly chooses. CLI refuses `memory project init` with an actionable error; the macOS app forces a native `NSOpenPanel` folder picker on first memory access.
+    - **Layout**: `<root>/<sanitizedProjectName>/{AGENT_MEMORY.md, meta.json}`. Project names are sanitized (no separators/`..`/NUL) and basename collisions get a 6-char path hash suffix (`app-1a2b3c`).
+    - **Compatibility**: project root gets a symlink `AGENT_MEMORY.md` → central file (pointer stub fallback if symlinks unavailable); existing real memory is copied into the root with a `.bak` backup before replacement; injected agent rules also mention the absolute central path.
+    - **CLI**: `memory root` / `memory root set <path>` / `memory projects`; `memory project init|log|read` now require a configured root.
+    - **App**: `DaemonClient` reads/writes `memoryRootPath` in `~/.config/skillmcpsync/config.json` (preserving other keys, atomic write), `selectMemoryRoot()` via NSOpenPanel, `ensureMemoryRoot()` force-picker, `listMemoryProjects()`, central-aware `refreshProjectMemory`/`saveProjectMemoryRaw`/`logProjectAction`; `ProjectMemoryView` shows a Memory Root card.
+  - **Verification**: `npx tsc --noEmit` clean; `npm test` 58/58 pass (9 project-memory tests incl. centralized root, migration, collision, config round-trip); `swiftc -target arm64-apple-macos13.0` clean; CLI end-to-end tested (set root → init → projects → log → symlink).
 ### 🔹 [2026-12-05T01:57:00.000Z] @DeepSeek-Harness (lead + 4 fixer subagents)
 - **Summary**: Full-repository bug audit and fix across TypeScript CLI/daemon/adapters, native macOS SwiftUI app, build/DMG packaging, and website; then repacked `dist/AgentHub.dmg`.
   - **Files Touched**: `src/adapters/{base,opencode,antigravity,claude_code,claude_desktop,cursor,windsurf}.ts`, `src/commands/{apply,sync,memory,skill}.ts`, `src/core/{vault,git,secrets,config,skill_hub}.ts`, `src/sync/{daemon,sync_manager,discovery,file_lock}.ts`, `src/bin.ts`, `macos/AgentHub/{DaemonClient,Views,Models,Localization}.swift`, `build_dmg.sh`, `site/{index.html,app.js,styles.css}`, `package.json`, `.gitignore`, `README.md`, `test/{adapters,sync_manager}.test.ts`
@@ -122,4 +132,5 @@
   - **macOS 13 相容性**：`onChange(of:initial:_:)` 是 macOS 14+ API；若 `LSMinimumSystemVersion` 為 13.0，必須改用 `onChange(of:perform:)`。
   - **Daemon 認證**：POST 端點需 `Authorization: Bearer <token>`，token 為純文字存於 `~/.config/skillmcpsync/daemon-token`（0600）；Swift app 會讀此檔。
   - **打包驗證**：`./build_dmg.sh` 會編譯 arm64+x86_64 並 `lipo` 成 universal binary；建置後務必 `lipo -info`、`codesign -dv`、`hdiutil verify` 與掛載測試。
+  - **集中式記憶主資料夾**：`memoryRootPath` 未設定前不得自動建立記憶；CLI 用 `memory root set <path>`，App 用 NSOpenPanel 強制選擇。專案根目錄的 `AGENT_MEMORY.md` 是指向 `<root>/<project>/AGENT_MEMORY.md` 的 symlink，勿直接覆寫成實體檔。
 <!-- REFLECTIVE_END -->
