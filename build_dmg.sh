@@ -190,6 +190,22 @@ else
   echo "Warning: codesign not found; skipping ad-hoc signing."
 fi
 
+# Step 5b: Package the standalone .app bundle as a distributable zip
+# (so the app itself can be shipped/installed, not only the DMG).
+APP_ZIP="${DIST_DIR}/${APP_NAME}.app.zip"
+echo "Packaging standalone app bundle: ${APP_ZIP}"
+rm -f "${APP_ZIP}"
+if command -v ditto >/dev/null 2>&1; then
+  ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${APP_ZIP}"
+else
+  (cd "${DIST_DIR}" && zip -qry "${APP_ZIP}" "${APP_NAME}.app")
+fi
+if [ -s "${APP_ZIP}" ]; then
+  echo "Standalone app bundle packaged: $(ls -lh "${APP_ZIP}" | awk '{print $5}')"
+else
+  echo "Warning: failed to package the standalone app bundle zip."
+fi
+
 # Step 6: Stage DMG Layout
 echo "[4/5] Staging DMG Volume Layout with /Applications Symlink..."
 mkdir -p "${STAGING_DIR}"
@@ -219,6 +235,9 @@ fi
 rm -rf "${STAGING_DIR}"
 
 echo "======================================================================"
-echo "✔ DMG Build Complete: ${DMG_PATH}"
+echo "✔ Build Complete"
+echo "  App bundle : ${APP_BUNDLE}"
+echo "  App zip    : ${APP_ZIP}"
+echo "  DMG        : ${DMG_PATH}"
 echo "======================================================================"
-ls -lh "${DMG_PATH}"
+ls -lh "${APP_ZIP}" "${DMG_PATH}"
