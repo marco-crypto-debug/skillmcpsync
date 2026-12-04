@@ -225,3 +225,140 @@ test('config: memory root is unset by default and persists after selection', () 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Unified per-project memory store (everything in one folder)
+// ---------------------------------------------------------------------------
+
+import {
+  resolveProjectMemoryDir,
+  ensureProjectMemoryStore,
+} from '../src/core/project_memory.js';
+import { VaultManager } from '../src/core/vault.js';
+
+test('resolveProjectMemoryDir: undefined without root, project folder with root', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-resolve-'));
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = path.join(tmpDir, 'config');
+  try {
+    const projectDir = path.join(tmpDir, 'proj');
+    fs.mkdirSync(projectDir, { recursive: true });
+    assert.equal(resolveProjectMemoryDir(projectDir), undefined);
+
+    const root = path.join(tmpDir, 'memories');
+    setMemoryRootPath(root);
+    assert.equal(resolveProjectMemoryDir(projectDir), path.join(root, 'proj'));
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ensureProjectMemoryStore: creates AGENT_MEMORY.md + shared/blackboard/acl/meta in one folder', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-store-'));
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = path.join(tmpDir, 'config');
+  try {
+    const root = path.join(tmpDir, 'memories');
+    setMemoryRootPath(root);
+    const projectDir = path.join(tmpDir, 'app');
+    fs.mkdirSync(projectDir, { recursive: true });
+
+    const store = ensureProjectMemoryStore(projectDir);
+    assert.equal(store.dir, path.join(root, 'app'));
+    for (const file of [
+      store.memoryFile,
+      store.sharedMemoryFile,
+      store.blackboardFile,
+      store.aclFile,
+      store.metaFile,
+    ]) {
+      assert.equal(fs.existsSync(file), true, `missing ${file}`);
+    }
+    // All artifacts live in the SAME folder
+    const dirs = new Set(
+      [store.memoryFile, store.sharedMemoryFile, store.blackboardFile, store.aclFile, store.metaFile]
+        .map((f) => path.dirname(f))
+    );
+    assert.equal(dirs.size, 1);
+    assert.equal([...dirs][0], store.dir);
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ensureProjectMemoryStore: imports global shared memory once', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-migrate-'));
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = path.join(tmpDir, 'config');
+  try {
+    const root = path.join(tmpDir, 'memories');
+    setMemoryRootPath(root);
+    const projectDir = path.join(tmpDir, 'app');
+    fs.mkdirSync(projectDir, { recursive: true });
+
+    const globalMemoryDir = path.join(tmpDir, 'global-memory');
+    fs.mkdirSync(globalMemoryDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(globalMemoryDir, 'shared-memory.json'),
+      JSON.stringify({
+        version: '1.0.0',
+        updatedAt: new Date().toISOString(),
+        entries: {
+          'code/legacy': {
+            namespace: 'code',
+            key: 'legacy',
+            value: 'imported value',
+            author: 'coder',
+            version: 1,
+            timestamp: Date.now(),
+          },
+        },
+        history: [],
+        conflicts: [],
+      }),
+      'utf8'
+    );
+
+    const store = ensureProjectMemoryStore(projectDir, globalMemoryDir);
+    assert.equal(store.migrated, true);
+    const imported = JSON.parse(fs.readFileSync(store.sharedMemoryFile, 'utf8'));
+    assert.equal(imported.entries['code/legacy'].value, 'imported value');
+
+    // Second call must not re-migrate / overwrite
+    const store2 = ensureProjectMemoryStore(projectDir, globalMemoryDir);
+    assert.equal(store2.migrated, false);
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('VaultManager: memoryDir redirects shared memory into the project folder', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-vault-'));
+  const vaultPath = path.join(tmpDir, 'vault');
+  const memoryDir = path.join(tmpDir, 'project-memory');
+  const vault = new VaultManager(vaultPath, { memoryDir });
+  vault.ensureStructure();
+
+  const data = vault.readSharedMemory();
+  data.entries['shared/test'] = {
+    namespace: 'shared',
+    key: 'test',
+    value: 'hello',
+    author: 'coder',
+    version: 1,
+    timestamp: Date.now(),
+  };
+  vault.writeSharedMemory(data);
+
+  assert.equal(fs.existsSync(path.join(memoryDir, 'shared-memory.json')), true);
+  assert.equal(fs.existsSync(path.join(vaultPath, 'memory', 'shared-memory.json')), false);
+  assert.equal(vault.getMemoryDir(), memoryDir);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

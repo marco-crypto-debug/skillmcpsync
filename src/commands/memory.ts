@@ -13,22 +13,27 @@ import {
   ProjectMemoryManager,
   MemoryRootManager,
   getProjectAgentDirective,
+  resolveProjectMemoryDir,
+  ensureProjectMemoryStore,
 } from '../core/project_memory.js';
 import { logger } from '../utils/logger.js';
 import pc from 'picocolors';
 
 export interface MemoryListOptions {
   vault?: string;
+  project?: string;
   namespace?: string;
 }
 
 export interface MemoryReadOptions {
   vault?: string;
+  project?: string;
   agent?: string;
 }
 
 export interface MemoryWriteOptions {
   vault?: string;
+  project?: string;
   agent?: string;
   strategy?: ConflictStrategy;
   version?: string;
@@ -36,22 +41,36 @@ export interface MemoryWriteOptions {
 
 export interface MemoryScratchpadOptions {
   vault?: string;
+  project?: string;
   think?: string;
   clear?: boolean;
 }
 
 export interface MemoryAclOptions {
   vault?: string;
+  project?: string;
   grant?: boolean;
   agent?: string;
   namespace?: string;
   perm?: Permission;
 }
 
-function getMemoryContext(vaultPathOpt?: string) {
+function getMemoryContext(vaultPathOpt?: string, projectPathOpt?: string) {
   const config = loadConfig();
   const vaultPath = vaultPathOpt || config.vaultPath;
-  const vault = new VaultManager(vaultPath);
+  const globalMemoryDir = path.join(vaultPath, 'memory');
+
+  // When a memory root is configured, ALL memory for the current project lives
+  // in one folder: <root>/<project>/{AGENT_MEMORY.md, shared-memory.json, ...}.
+  const projectMemoryDir = resolveProjectMemoryDir(projectPathOpt);
+  if (projectMemoryDir) {
+    ensureProjectMemoryStore(projectPathOpt || process.cwd(), globalMemoryDir);
+  }
+
+  const vault = new VaultManager(
+    vaultPath,
+    projectMemoryDir ? { memoryDir: projectMemoryDir } : {}
+  );
   vault.ensureStructure();
 
   const rawAcl = vault.readAccessControl();
@@ -63,11 +82,11 @@ function getMemoryContext(vaultPathOpt?: string) {
   const pool = new SharedMemoryPool(acl, 'last_write_wins', memData);
   const blackboard = new Blackboard(pool);
 
-  return { vault, acl, pool, blackboard };
+  return { vault, acl, pool, blackboard, memoryDir: vault.getMemoryDir(), projectMemoryDir };
 }
 
 export function memoryListCommand(options: MemoryListOptions): void {
-  const { pool } = getMemoryContext(options.vault);
+  const { pool } = getMemoryContext(options.vault, options.project);
   const allEntries = pool.getAllEntries();
   const namespaces = pool.listNamespaces();
 
@@ -106,7 +125,7 @@ export function memoryReadCommand(
   key: string | undefined,
   options: MemoryReadOptions
 ): void {
-  const { pool } = getMemoryContext(options.vault);
+  const { pool } = getMemoryContext(options.vault, options.project);
   const agentId = options.agent || 'reviewer'; // Defaults to reviewer who has broad read access
 
   try {
@@ -137,7 +156,7 @@ export function memoryWriteCommand(
   value: string,
   options: MemoryWriteOptions
 ): void {
-  const { vault, pool, blackboard } = getMemoryContext(options.vault);
+  const { vault, pool, blackboard } = getMemoryContext(options.vault, options.project);
   const agentId = options.agent || 'coder';
 
   let expectedVersion: number | undefined;
@@ -182,7 +201,7 @@ export function memoryScratchpadCommand(
   agentId: string,
   options: MemoryScratchpadOptions
 ): void {
-  const { vault, pool } = getMemoryContext(options.vault);
+  const { vault, pool } = getMemoryContext(options.vault, options.project);
   const memData = vault.readSharedMemory();
   const scratchpads = memData.scratchpads || {};
   const currentNotes = scratchpads[agentId] || [];
@@ -221,8 +240,8 @@ export function memoryScratchpadCommand(
   console.log(pc.dim('Note: Scratchpad contents are private to this agent and not visible in shared memory.'));
 }
 
-export function memoryBlackboardCommand(options: { vault?: string; agent?: string }): void {
-  const { blackboard } = getMemoryContext(options.vault);
+export function memoryBlackboardCommand(options: { vault?: string; project?: string; agent?: string }): void {
+  const { blackboard } = getMemoryContext(options.vault, options.project);
   logger.header('Unified Multi-Agent Blackboard');
   console.log(blackboard.getSummary(options.agent));
   logger.divider();
@@ -230,11 +249,12 @@ export function memoryBlackboardCommand(options: { vault?: string; agent?: strin
 
 export function memoryAssembleCommand(options: {
   vault?: string;
+  project?: string;
   agent?: string;
   targetNamespace?: string;
   targetKey?: string;
 }): void {
-  const { vault, pool, blackboard } = getMemoryContext(options.vault);
+  const { vault, pool, blackboard } = getMemoryContext(options.vault, options.project);
   const agentId = options.agent || 'reviewer';
   const targetNs = options.targetNamespace || 'shared';
   const targetKey = options.targetKey || 'blackboard_solution';
@@ -254,8 +274,8 @@ export function memoryAssembleCommand(options: {
   }
 }
 
-export function memoryConflictsCommand(options: { vault?: string }): void {
-  const { pool } = getMemoryContext(options.vault);
+export function memoryConflictsCommand(options: { vault?: string; project?: string }): void {
+  const { pool } = getMemoryContext(options.vault, options.project);
   const conflicts = pool.getConflicts();
 
   logger.header(`Conflict Resolution Events (${conflicts.length})`);
@@ -280,8 +300,8 @@ export function memoryConflictsCommand(options: { vault?: string }): void {
   logger.divider();
 }
 
-export function memoryHistoryCommand(options: { vault?: string }): void {
-  const { pool } = getMemoryContext(options.vault);
+export function memoryHistoryCommand(options: { vault?: string; project?: string }): void {
+  const { pool } = getMemoryContext(options.vault, options.project);
   const history = pool.getHistory();
 
   logger.header(`Shared Memory Audit Log (${history.length} operations)`);
@@ -301,7 +321,7 @@ export function memoryHistoryCommand(options: { vault?: string }): void {
 }
 
 export function memoryAclCommand(options: MemoryAclOptions): void {
-  const { vault, acl } = getMemoryContext(options.vault);
+  const { vault, acl } = getMemoryContext(options.vault, options.project);
 
   if (options.grant && options.agent && options.namespace && options.perm) {
     acl.grant(options.agent, options.namespace, options.perm);
@@ -321,9 +341,9 @@ export function memoryAclCommand(options: MemoryAclOptions): void {
 
 export function memoryExportMarkdownCommand(
   outputPath?: string,
-  options: { vault?: string } = {}
+  options: { vault?: string; project?: string } = {}
 ): void {
-  const { vault, pool, blackboard } = getMemoryContext(options.vault);
+  const { vault, pool, blackboard } = getMemoryContext(options.vault, options.project);
   const memData = vault.readSharedMemory();
   const servers = vault.readMcpServers();
   const skills = vault.readSkills();
@@ -415,6 +435,68 @@ export function memoryProjectsCommand(): void {
   logger.divider();
 }
 
+/**
+ * `memory show` — unified view of EVERYTHING for the current project:
+ * cognitive AGENT_MEMORY.md + shared pool + blackboard + ACL, all in one folder.
+ */
+export function memoryShowCommand(options: { vault?: string; project?: string } = {}): void {
+  const { vault, acl, pool, blackboard, memoryDir, projectMemoryDir } = getMemoryContext(
+    options.vault,
+    options.project
+  );
+
+  logger.header(`統一專案記憶 (Unified Project Memory)`);
+  console.log(`${pc.bold('資料夾 (Folder):')} ${pc.cyan(memoryDir)}`);
+  if (projectMemoryDir) {
+    console.log(pc.dim('此資料夾包含 AGENT_MEMORY.md、shared-memory.json、blackboard.json、acl.json、meta.json'));
+  } else {
+    console.log(pc.yellow('尚未設定記憶主資料夾，目前使用全域 vault 記憶。執行 `skillmcpsync memory root set <path>` 啟用統一資料夾。'));
+  }
+  logger.divider();
+
+  // 1. Cognitive project memory
+  const memoryFile = path.join(memoryDir, 'AGENT_MEMORY.md');
+  console.log(pc.bold(pc.magenta('## 🧠 AGENT_MEMORY.md (認知記憶)')));
+  if (fs.existsSync(memoryFile)) {
+    console.log(fs.readFileSync(memoryFile, 'utf8'));
+  } else {
+    console.log(pc.dim('(尚未建立，執行 `skillmcpsync memory project init` 建立)'));
+  }
+  logger.divider();
+
+  // 2. Shared memory pool
+  const entries = Object.values(pool.getAllEntries());
+  const namespaces = Array.from(new Set(entries.map((e) => e.namespace))).sort();
+  console.log(pc.bold(pc.magenta(`## 🤝 Shared Memory (${entries.length} entries)`)));
+  if (entries.length === 0) {
+    console.log(pc.dim('(尚無共享記憶條目)'));
+  } else {
+    for (const ns of namespaces) {
+      console.log(pc.bold(pc.cyan(`[${ns}]`)));
+      for (const entry of entries.filter((e) => e.namespace === ns)) {
+        console.log(`  ${pc.green(entry.key)} ${pc.dim(`v${entry.version} @${entry.author}`)}`);
+        console.log(`    ${entry.value}`);
+      }
+    }
+  }
+  logger.divider();
+
+  // 3. Blackboard
+  console.log(pc.bold(pc.magenta('## 📋 Blackboard')));
+  const state = blackboard.getState();
+  if (state.assembledSolution) {
+    console.log(state.assembledSolution);
+  } else {
+    console.log(pc.dim('(尚無彙整方案)'));
+  }
+  logger.divider();
+
+  // 4. ACL summary
+  console.log(pc.bold(pc.magenta('## 🔐 Access Control')));
+  console.log(acl.describe());
+  logger.divider();
+}
+
 export function memoryProjectInitCommand(
   targetDir?: string,
   options: { name?: string; rules?: boolean } = {}
@@ -423,11 +505,24 @@ export function memoryProjectInitCommand(
   if (!root) return;
 
   const dir = targetDir || process.cwd();
-  const mgr = new ProjectMemoryManager(dir, 'AGENT_MEMORY.md', { memoryRoot: root });
-  const filePath = mgr.initProject(options.name, options.rules !== false);
+  const config = loadConfig();
+  const globalMemoryDir = path.join(config.vaultPath, 'memory');
 
-  logger.success(`Initialized Project Memory in: ${pc.bold(pc.cyan(filePath))}`);
+  // Create the full unified store: AGENT_MEMORY.md + shared-memory.json +
+  // blackboard.json + acl.json + meta.json, all in one project folder.
+  const store = ensureProjectMemoryStore(dir, globalMemoryDir);
+
+  const mgr = new ProjectMemoryManager(dir, 'AGENT_MEMORY.md', { memoryRoot: root });
+  if (options.rules !== false) {
+    mgr.injectAgentRules();
+  }
+
+  logger.success(`Initialized Unified Project Memory in: ${pc.bold(pc.cyan(store.dir))}`);
   console.log(pc.dim(`Centralized under memory root: ${pc.cyan(root)}`));
+  console.log(pc.dim('Folder contains: AGENT_MEMORY.md, shared-memory.json, blackboard.json, acl.json, meta.json'));
+  if (store.migrated) {
+    console.log(pc.green('✔ Imported existing global shared memory into this project folder.'));
+  }
   console.log(pc.dim('Injected mandatory reading rules into .cursorrules, CLAUDE.md, .windsurfrules, and .opencode/rules/'));
   console.log(pc.green('All agents will now read AGENT_MEMORY.md before starting work!'));
 }
@@ -482,7 +577,7 @@ export function memoryDirectiveCommand(options: {
   console.log(pc.cyan(directive));
   logger.divider();
 
-  const { vault, pool, blackboard } = getMemoryContext(options.vault);
+  const { vault, pool, blackboard } = getMemoryContext(options.vault, options.project);
 
   // Write to shared memory pool under research/project_directive
   try {

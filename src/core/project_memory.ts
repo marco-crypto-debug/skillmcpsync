@@ -169,6 +169,128 @@ export const FOCUSIN_AGENT_DIRECTIVE = getProjectAgentDirective('FocusIn');
  * It ensures every coding agent (OpenCode, Claude, Cursor, Windsurf) checks past agent work
  * before running.
  */
+export interface UnifiedMemoryStore {
+  dir: string;
+  memoryFile: string;
+  sharedMemoryFile: string;
+  blackboardFile: string;
+  aclFile: string;
+  metaFile: string;
+  migrated: boolean;
+}
+
+/**
+ * Resolves the unified memory folder for a project:
+ * `<memoryRoot>/<sanitizedProjectName>`. Returns undefined when the user has
+ * not chosen a memory root yet (legacy global-vault mode).
+ */
+export function resolveProjectMemoryDir(projectPath?: string): string | undefined {
+  const root = getMemoryRootPath();
+  if (!root) return undefined;
+  const target = path.resolve(projectPath || process.cwd());
+  return new MemoryRootManager(root).resolveProjectDir(target).dir;
+}
+
+const DEFAULT_UNIFIED_ACL: Record<string, Record<string, string>> = {
+  researcher: { research: 'read_write', code: 'read', review: 'read', shared: 'read_write' },
+  coder: { code: 'read_write', research: 'read', review: 'read', shared: 'read_write' },
+  reviewer: { review: 'read_write', research: 'read', code: 'read', shared: 'read_write' },
+  system: { '*': 'read_write' },
+};
+
+/**
+ * Ensures a project's unified memory folder exists and contains every memory
+ * artifact in one place:
+ *   AGENT_MEMORY.md, shared-memory.json, blackboard.json, acl.json, meta.json
+ *
+ * On first creation, the existing global vault shared memory is imported once
+ * (never overwriting an existing project store).
+ */
+export function ensureProjectMemoryStore(
+  projectPath: string,
+  globalMemoryDir?: string
+): UnifiedMemoryStore {
+  const root = getMemoryRootPath();
+  if (!root) {
+    throw new Error(
+      'No memory root configured. Run `skillmcpsync memory root set <path>` first.'
+    );
+  }
+
+  const dir = resolveProjectMemoryDir(projectPath)!;
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const memoryFile = path.join(dir, 'AGENT_MEMORY.md');
+  const sharedMemoryFile = path.join(dir, 'shared-memory.json');
+  const blackboardFile = path.join(dir, 'blackboard.json');
+  const aclFile = path.join(dir, 'acl.json');
+  const metaFile = path.join(dir, 'meta.json');
+
+  // Creates AGENT_MEMORY.md, meta.json and the project-root symlink.
+  const manager = new ProjectMemoryManager(projectPath, 'AGENT_MEMORY.md', { memoryRoot: root });
+  manager.initProject(undefined, false);
+
+  let migrated = false;
+  if (!fs.existsSync(sharedMemoryFile)) {
+    const globalShared = globalMemoryDir
+      ? path.join(globalMemoryDir, 'shared-memory.json')
+      : undefined;
+    if (globalShared && fs.existsSync(globalShared)) {
+      try {
+        fs.copyFileSync(globalShared, sharedMemoryFile);
+        migrated = true;
+      } catch {
+        // fall through to a fresh store
+      }
+    }
+    if (!fs.existsSync(sharedMemoryFile)) {
+      fs.writeFileSync(
+        sharedMemoryFile,
+        JSON.stringify(
+          {
+            version: '1.0.0',
+            updatedAt: new Date().toISOString(),
+            entries: {},
+            history: [],
+            conflicts: [],
+          },
+          null,
+          2
+        ) + '\n',
+        'utf8'
+      );
+    }
+  }
+
+  if (!fs.existsSync(blackboardFile)) {
+    fs.writeFileSync(
+      blackboardFile,
+      JSON.stringify(
+        { version: '1.0.0', updatedAt: new Date().toISOString(), namespaceSummaries: {} },
+        null,
+        2
+      ) + '\n',
+      'utf8'
+    );
+  }
+
+  if (!fs.existsSync(aclFile)) {
+    fs.writeFileSync(aclFile, JSON.stringify(DEFAULT_UNIFIED_ACL, null, 2) + '\n', 'utf8');
+  }
+
+  return {
+    dir,
+    memoryFile,
+    sharedMemoryFile,
+    blackboardFile,
+    aclFile,
+    metaFile,
+    migrated,
+  };
+}
+
 export class ProjectMemoryManager {
   private projectPath: string;
   private memoryFilePath: string;

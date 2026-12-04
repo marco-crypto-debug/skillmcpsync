@@ -34,6 +34,17 @@
 
 ## 🕒 1. Episodic Action Timeline (以前的 Agent 做了些什麼)
 <!-- EPISODIC_LOG_START -->
+### 🔹 [2026-12-05T02:28:00.000Z] @DeepSeek-Harness
+- **Summary**: Combined shared memory and project memory into **one unified folder per project** under the user-selected memory root, so all of a project's memory is in one place for easy control.
+  - **Files Touched**: `unified_memory_proposal.txt` (new), `src/core/{vault,project_memory}.ts`, `src/commands/memory.ts`, `src/bin.ts`, `test/project_memory.test.ts`, `macos/AgentHub/{DaemonClient,Views}.swift`, `README.md`
+  - **Key Decisions**:
+    - **One folder per project**: `<memoryRoot>/<projectName>/` now contains `AGENT_MEMORY.md` (cognitive sectors) + `shared-memory.json` + `blackboard.json` + `acl.json` + `meta.json`.
+    - `VaultManager` gained an optional `memoryDir` so shared-memory/blackboard/ACL reads+writes can be redirected into the project folder; defaults to `<vault>/memory` for legacy mode.
+    - `resolveProjectMemoryDir()` + `ensureProjectMemoryStore()` create the unified store and **import the global vault shared memory once** (never overwriting an existing project store).
+    - All `memory` CLI commands accept `--project <path>` (default cwd) and operate on the current project's unified folder when a root is configured; legacy global-vault behavior is unchanged when no root is set.
+    - New `memory show` command prints the whole unified store (AGENT_MEMORY.md + shared entries + blackboard + ACL + folder path).
+    - macOS app reads `shared-memory.json` from the project's unified folder first, then falls back to the vault; the Memory Root card shows the current project's unified folder path.
+  - **Verification**: `npx tsc --noEmit` clean; `npm test` 62/62 pass (13 project-memory tests incl. unified store, one-time migration, memoryDir redirection); `swiftc -target arm64-apple-macos13.0` clean; CLI end-to-end tested (init → write → list → show, all files in one folder).
 ### 🔹 [2026-12-05T02:18:00.000Z] @DeepSeek-Harness (lead + swift-memroot)
 - **Summary**: Added the **Centralized Project Memory Root** feature — the user picks one main folder, and every project gets a sub-folder named after it holding that project's `AGENT_MEMORY.md` + `meta.json`; the project root keeps a symlink and injected rules reference the absolute central path.
   - **Files Touched**: `memory_root_proposal.txt` (new), `src/core/{types,config,project_memory}.ts`, `src/commands/memory.ts`, `src/bin.ts`, `test/project_memory.test.ts`, `macos/AgentHub/{DaemonClient,Views,Localization}.swift`, `README.md`
@@ -133,4 +144,5 @@
   - **Daemon 認證**：POST 端點需 `Authorization: Bearer <token>`，token 為純文字存於 `~/.config/skillmcpsync/daemon-token`（0600）；Swift app 會讀此檔。
   - **打包驗證**：`./build_dmg.sh` 會編譯 arm64+x86_64 並 `lipo` 成 universal binary；建置後務必 `lipo -info`、`codesign -dv`、`hdiutil verify` 與掛載測試。
   - **集中式記憶主資料夾**：`memoryRootPath` 未設定前不得自動建立記憶；CLI 用 `memory root set <path>`，App 用 NSOpenPanel 強制選擇。專案根目錄的 `AGENT_MEMORY.md` 是指向 `<root>/<project>/AGENT_MEMORY.md` 的 symlink，勿直接覆寫成實體檔。
+  - **統一記憶資料夾**：每個專案資料夾同時存放 `AGENT_MEMORY.md`、`shared-memory.json`、`blackboard.json`、`acl.json`、`meta.json`。`VaultManager` 的 `memoryDir` 選項負責把共享記憶導向專案資料夾；未設定 root 時才回退到 `<vault>/memory`。所有 `memory` 指令都支援 `--project <path>`。
 <!-- REFLECTIVE_END -->

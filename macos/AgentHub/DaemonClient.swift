@@ -1061,12 +1061,17 @@ public class DaemonClient: ObservableObject {
         }
         self.tools = synthesizedTools
 
-        // 5. Scan Real Shared Memory from Vault
-        let candidateMemPaths = [
+        // 5. Scan Real Shared Memory — prefer the current project's unified
+        // memory folder (everything in one place), then fall back to the vault.
+        var candidateMemPaths: [String] = []
+        if let projectMemDir = memoryProjectDir(for: currentProjectPath) {
+            candidateMemPaths.append("\(projectMemDir)/shared-memory.json")
+        }
+        candidateMemPaths.append(contentsOf: [
             "\(agentHubPath)/memory/shared-memory.json",
             "\(home)/.config/skillmcpsync/vault/memory/shared-memory.json",
             "\(home)/.config/skillmcpsync/vault/memory/shared_memory.json"
-        ]
+        ])
         if let activeMemPath = candidateMemPaths.first(where: { FileManager.default.fileExists(atPath: $0) }),
            let data = try? Data(contentsOf: URL(fileURLWithPath: activeMemPath)),
            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {

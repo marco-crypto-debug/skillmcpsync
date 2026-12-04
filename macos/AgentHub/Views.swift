@@ -1630,6 +1630,19 @@ public struct ProjectMemoryView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
+
+                    // Current project's unified memory folder (everything in one place)
+                    if let projectMemDir = client.memoryProjectDir(for: client.currentProjectPath) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "shippingbox.fill")
+                                .foregroundColor(.secondary)
+                            Text(projectMemDir)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .textSelection(.enabled)
+                            Spacer()
+                        }
+                    }
                 }
                 .padding()
                 .background(Color(NSColor.controlBackgroundColor))

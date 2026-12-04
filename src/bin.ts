@@ -26,6 +26,7 @@ import {
   memoryProjectReadCommand,
   memoryRootCommand,
   memoryProjectsCommand,
+  memoryShowCommand,
   memoryDirectiveCommand,
 } from './commands/memory.js';
 import {
@@ -179,9 +180,19 @@ skillCmd
 const memoryCmd = program.command('memory').description('Manage multi-agent shared memory, scratchpads & blackboard');
 
 memoryCmd
+  .command('show')
+  .description('Unified view of ALL memory for the current project (AGENT_MEMORY.md + shared pool + blackboard + ACL)')
+  .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
+  .action((opts) => {
+    memoryShowCommand(opts);
+  });
+
+memoryCmd
   .command('list [namespace]')
   .description('List shared memory entries grouped by namespace')
   .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
   .action((namespace, opts) => {
     memoryListCommand({ ...opts, namespace });
   });
@@ -191,6 +202,7 @@ memoryCmd
   .description('Read entry or entries from a namespace')
   .option('-a, --agent <agent>', 'Agent identity for ACL checks (default: reviewer)')
   .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
   .action((namespace, key, opts) => {
     memoryReadCommand(namespace, key, opts);
   });
@@ -202,6 +214,7 @@ memoryCmd
   .option('-s, --strategy <strategy>', 'Conflict strategy: last_write_wins, version_check, priority, merge')
   .option('--version <expectedVersion>', 'Expected version for optimistic locking')
   .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
   .action((namespace, key, value, opts) => {
     memoryWriteCommand(namespace, key, value, opts);
   });
@@ -212,6 +225,7 @@ memoryCmd
   .option('-t, --think <thought>', 'Record private reasoning note to scratchpad')
   .option('--clear', 'Clear agent scratchpad')
   .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
   .action((agent, opts) => {
     memoryScratchpadCommand(agent, opts);
   });
@@ -221,6 +235,7 @@ memoryCmd
   .description('View the aggregated blackboard summarizing all agent contributions')
   .option('-a, --agent <agent>', 'Filter view to agent\'s permissions')
   .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
   .action((opts) => {
     memoryBlackboardCommand(opts);
   });
@@ -230,6 +245,7 @@ memoryCmd
   .description('Assemble partial agent contributions into a unified solution document')
   .option('-a, --agent <agent>', 'Author agent identity (default: reviewer)')
   .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
   .action((opts) => {
     memoryAssembleCommand(opts);
   });
@@ -238,6 +254,7 @@ memoryCmd
   .command('conflicts')
   .description('List write conflicts and resolution history')
   .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
   .action((opts) => {
     memoryConflictsCommand(opts);
   });
@@ -246,6 +263,7 @@ memoryCmd
   .command('history')
   .description('View shared memory operation audit trail')
   .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
   .action((opts) => {
     memoryHistoryCommand(opts);
   });
@@ -258,6 +276,7 @@ memoryCmd
   .option('-n, --namespace <namespace>', 'Namespace to grant permission on')
   .option('-p, --perm <permission>', 'Permission level: read, write, read_write, none')
   .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
   .action((opts) => {
     memoryAclCommand(opts);
   });
@@ -266,6 +285,7 @@ memoryCmd
   .command('export-md [outputPath]')
   .description('Export complete multi-agent memory and blackboard to a Markdown (.md) file')
   .option('-v, --vault <path>', 'Custom local vault directory path')
+  .option('--project <path>', 'Project directory whose unified memory folder to use (default: cwd)')
   .action((outputPath, opts) => {
     memoryExportMarkdownCommand(outputPath, opts);
   });

@@ -30,13 +30,24 @@ export interface VaultData {
 
 export class VaultManager {
   private vaultPath: string;
+  private memoryDir?: string;
 
-  constructor(vaultPath: string) {
+  constructor(vaultPath: string, options: { memoryDir?: string } = {}) {
     this.vaultPath = vaultPath;
+    this.memoryDir = options.memoryDir ? path.resolve(options.memoryDir) : undefined;
   }
 
   getPath(): string {
     return this.vaultPath;
+  }
+
+  /**
+   * Directory that holds shared-memory.json / blackboard.json / acl.json.
+   * Defaults to `<vault>/memory`, but can be redirected to a project's unified
+   * memory folder so all of a project's memory lives in one place.
+   */
+  getMemoryDir(): string {
+    return this.memoryDir || path.join(this.vaultPath, 'memory');
   }
 
   /**
@@ -78,6 +89,13 @@ export class VaultManager {
       if (!fs.existsSync(full)) {
         fs.mkdirSync(full, { recursive: true });
       }
+    }
+
+    // When memory is redirected to a project's unified folder, make sure that
+    // folder exists too (it may live outside the vault).
+    const memoryDir = this.getMemoryDir();
+    if (!fs.existsSync(memoryDir)) {
+      fs.mkdirSync(memoryDir, { recursive: true });
     }
 
     // .gitignore in vault
@@ -132,7 +150,7 @@ export class VaultManager {
     }
 
     // Default memory/shared-memory.json
-    const memoryPath = path.join(this.vaultPath, 'memory', 'shared-memory.json');
+    const memoryPath = path.join(this.getMemoryDir(), 'shared-memory.json');
     if (!fs.existsSync(memoryPath)) {
       const defaultMemory: SharedMemoryData = {
         version: '1.0.0',
@@ -145,7 +163,7 @@ export class VaultManager {
     }
 
         // Default memory/acl.json
-    const aclPath = path.join(this.vaultPath, 'memory', 'acl.json');
+    const aclPath = path.join(this.getMemoryDir(), 'acl.json');
     if (!fs.existsSync(aclPath)) {
       const defaultAcl: Record<string, Record<string, Permission>> = {
         researcher: { research: 'read_write', code: 'read', review: 'read', shared: 'read_write' },
@@ -327,7 +345,7 @@ export class VaultManager {
   }
 
   readSharedMemory(): SharedMemoryData {
-    const p = path.join(this.vaultPath, 'memory', 'shared-memory.json');
+    const p = path.join(this.getMemoryDir(), 'shared-memory.json');
     if (!fs.existsSync(p)) {
       return {
         version: '1.0.0',
@@ -348,7 +366,7 @@ export class VaultManager {
   }
 
   writeSharedMemory(data: SharedMemoryData): void {
-    const memDir = path.join(this.vaultPath, 'memory');
+    const memDir = this.getMemoryDir();
     if (!fs.existsSync(memDir)) {
       fs.mkdirSync(memDir, { recursive: true });
     }
@@ -357,14 +375,14 @@ export class VaultManager {
   }
 
   readAccessControl(): Record<string, Record<string, Permission>> {
-    const p = path.join(this.vaultPath, 'memory', 'acl.json');
+    const p = path.join(this.getMemoryDir(), 'acl.json');
     if (!fs.existsSync(p)) return {};
     const raw = fs.readFileSync(p, 'utf8');
     return parseJsonSafe<Record<string, Record<string, Permission>>>(raw, {});
   }
 
   writeAccessControl(acl: Record<string, Record<string, Permission>>): void {
-    const memDir = path.join(this.vaultPath, 'memory');
+    const memDir = this.getMemoryDir();
     if (!fs.existsSync(memDir)) {
       fs.mkdirSync(memDir, { recursive: true });
     }
@@ -373,7 +391,7 @@ export class VaultManager {
   }
 
   readBlackboard(): BlackboardState {
-    const p = path.join(this.vaultPath, 'memory', 'blackboard.json');
+    const p = path.join(this.getMemoryDir(), 'blackboard.json');
     if (!fs.existsSync(p)) {
       return {
         version: '1.0.0',
@@ -390,7 +408,7 @@ export class VaultManager {
   }
 
   writeBlackboard(state: BlackboardState): void {
-    const memDir = path.join(this.vaultPath, 'memory');
+    const memDir = this.getMemoryDir();
     if (!fs.existsSync(memDir)) {
       fs.mkdirSync(memDir, { recursive: true });
     }

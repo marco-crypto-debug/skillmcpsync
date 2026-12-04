@@ -1,0 +1,87 @@
+================================================================================
+FEATURE PROPOSAL: Unified Per-Project Memory Store (單一專案記憶資料夾)
+================================================================================
+Author : DeepSeek-Harness (lead)
+Date   : 2026-12-05
+Status : Approved by user
+
+--------------------------------------------------------------------------------
+1. PRODUCT DESIGN
+--------------------------------------------------------------------------------
+Problem
+  Memory is split across two systems:
+    - Project memory: AGENT_MEMORY.md (episodic/semantic/procedural/reflective)
+    - Shared memory: shared-memory.json + blackboard.json + acl.json in the vault
+  They live in different places, so users cannot see or control all of a
+  project's memory in one folder.
+
+Goal
+  Combine EVERYTHING for a project into ONE folder under the user-selected
+  memory root, so it is easy to inspect, back up, move, and control.
+
+Layout (one folder per project)
+  <memoryRoot>/<projectName>/
+    AGENT_MEMORY.md      # cognitive memory (episodic/semantic/procedural/reflective)
+    shared-memory.json   # multi-agent shared pool (namespaces, versions, history)
+    blackboard.json      # aggregated blackboard state
+    acl.json             # per-agent / per-namespace permissions
+    meta.json            # { name, folderName, projectPath, createdAt, updatedAt }
+
+Behavior
+  - When a memory root is configured, every `memory` CLI command operates on the
+    CURRENT PROJECT's folder (default: cwd; override with `--project <path>`).
+  - When no memory root is configured, behavior falls back to the legacy global
+    vault memory (`<vault>/memory/`) so nothing breaks.
+  - First access to a project folder imports the existing global shared memory
+    into it (one-time migration, never overwrites an existing project store).
+  - New `memory show` command prints the whole unified store in one view.
+  - The macOS app reads the project's unified store when a root is configured.
+
+--------------------------------------------------------------------------------
+2. TECHNICAL DESIGN
+--------------------------------------------------------------------------------
+2.1 VaultManager (src/core/vault.ts)
+  - Constructor gains `options.memoryDir?: string`.
+  - `getMemoryDir()` -> memoryDir || `<vault>/memory`.
+  - All shared-memory / blackboard / acl reads+writes use getMemoryDir().
+
+2.2 Project memory (src/core/project_memory.ts)
+  - `resolveProjectMemoryDir(projectPath?)` -> `<root>/<sanitized project>` or
+    undefined when no root is configured.
+  - `ensureProjectMemoryStore(projectPath, globalMemoryDir?)`:
+      creates the folder, AGENT_MEMORY.md, shared-memory.json, blackboard.json,
+      acl.json, meta.json; migrates global shared memory once when the project
+      store has no shared-memory.json yet.
+
+2.3 CLI (src/commands/memory.ts, src/bin.ts)
+  - `getMemoryContext(vaultPath?, projectPath?)` resolves the unified memory dir.
+  - All memory commands accept `--project <path>` (default cwd).
+  - `memory show` -> unified view (cognitive sectors + shared entries +
+    blackboard + ACL summary + folder path).
+  - `memory project init` initializes the full unified store.
+
+2.4 macOS app (macos/AgentHub/*.swift)
+  - When memoryRootPath is set, read shared-memory.json / blackboard.json from
+    `<root>/<project>/` first, then fall back to the global vault.
+  - Memory view shows the unified folder path and entry counts.
+
+2.5 Tests (test/memory.test.ts, test/project_memory.test.ts)
+  - memory write/read goes into the project folder when a root is configured
+  - one-time migration from global vault shared memory
+  - legacy fallback when no root
+  - unified `memory show` output includes all sections
+  - existing tests keep passing
+
+--------------------------------------------------------------------------------
+3. ACCEPTANCE CRITERIA
+--------------------------------------------------------------------------------
+  [ ] One folder per project contains AGENT_MEMORY.md + shared-memory.json +
+      blackboard.json + acl.json + meta.json.
+  [ ] `memory write/list/read/...` target the current project's folder.
+  [ ] `--project <path>` selects a different project.
+  [ ] Global shared memory is imported once into a new project store.
+  [ ] `memory show` displays the unified store.
+  [ ] Legacy behavior unchanged when no memory root is configured.
+  [ ] macOS app reads the unified project store.
+  [ ] All tests pass; app repacked.
+================================================================================

@@ -148,6 +148,7 @@ skillmcpsync sync
 | `skillmcpsync memory root` | Show the centralized memory root (main folder) and project count |
 | `skillmcpsync memory root set <path>` | Choose/change the main folder that stores one memory sub-folder per project |
 | `skillmcpsync memory projects` | List every per-project memory folder under the memory root |
+| `skillmcpsync memory show` | Unified view of ALL memory for the current project (AGENT_MEMORY.md + shared pool + blackboard + ACL) |
 | `skillmcpsync memory project init [path]` | Create the project's memory inside the memory root and symlink it into the project |
 | `skillmcpsync memory project log <summary> [path]` | Append an action to the project's centralized memory |
 | `skillmcpsync memory project read [path]` | Display the project's centralized memory |
@@ -161,14 +162,21 @@ Instead of scattering `AGENT_MEMORY.md` across every project, you can choose **o
 ```
 <memoryRoot>/
   my-app/
-    AGENT_MEMORY.md      # canonical memory (episodic / semantic / procedural / reflective)
+    AGENT_MEMORY.md      # cognitive memory (episodic / semantic / procedural / reflective)
+    shared-memory.json   # multi-agent shared pool (namespaces, versions, history)
+    blackboard.json      # aggregated blackboard state
+    acl.json             # per-agent / per-namespace permissions
     meta.json            # { name, folderName, projectPath, createdAt, updatedAt }
   another-project/
-    AGENT_MEMORY.md
-    meta.json
+    ...
 ```
 
+**Everything for a project lives in ONE folder** — cognitive memory, shared memory, blackboard, and ACL — so it is easy to inspect, back up, move, and control.
+
 - **First use requires a choice**: the CLI refuses `memory project init` until you run `skillmcpsync memory root set <path>`; the macOS app forces a native folder picker the first time you open the memory view.
+- **All memory commands target the current project's folder**: `memory write/list/read/scratchpad/blackboard/assemble/conflicts/history/acl` operate on the unified store (use `--project <path>` to target another project).
+- **One-time migration**: the existing global vault shared memory is imported into a new project store automatically.
+- **Unified view**: `skillmcpsync memory show` prints the whole store (AGENT_MEMORY.md + shared entries + blackboard + ACL + folder path).
 - **Agents keep working**: the project root gets a symlink `AGENT_MEMORY.md` → the central file, and the injected agent rules also reference the absolute central path.
 - **Migration**: an existing in-project `AGENT_MEMORY.md` is copied into the root (with a `.bak` backup) and replaced by the symlink.
 - **Collision-safe**: two projects with the same folder name get a short hash suffix (`app-1a2b3c`).
