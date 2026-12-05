@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://agentcontroller.pages.dev">🌐 <strong>Official Website: AgentHub</strong></a> • 
   <a href="https://agenthub-8ym.pages.dev">Mirror Link</a> • 
-  <a href="https://github.com/marco-210/skillmcpsync">GitHub Repository</a>
+  <a href="https://github.com/marco-crypto-debug/skillmcpsync">GitHub Repository</a>
 </p>
 
 > **Note:** The GitHub repository is not published yet — the GitHub links above will return 404 until the repository is made public. The website download CTA points at the locally built `AgentHub.dmg` artifact in the meantime.
