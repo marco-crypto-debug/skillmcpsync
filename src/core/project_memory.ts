@@ -208,7 +208,8 @@ const DEFAULT_UNIFIED_ACL: Record<string, Record<string, string>> = {
  */
 export function ensureProjectMemoryStore(
   projectPath: string,
-  globalMemoryDir?: string
+  globalMemoryDir?: string,
+  projectName?: string
 ): UnifiedMemoryStore {
   const root = getMemoryRootPath();
   if (!root) {
@@ -230,7 +231,7 @@ export function ensureProjectMemoryStore(
 
   // Creates AGENT_MEMORY.md, meta.json and the project-root symlink.
   const manager = new ProjectMemoryManager(projectPath, 'AGENT_MEMORY.md', { memoryRoot: root });
-  manager.initProject(undefined, false);
+  manager.initProject(projectName, false);
 
   let migrated = false;
   if (!fs.existsSync(sharedMemoryFile)) {

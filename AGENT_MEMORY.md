@@ -34,6 +34,16 @@
 
 ## 🕒 1. Episodic Action Timeline (以前的 Agent 做了些什麼)
 <!-- EPISODIC_LOG_START -->
+### 🔹 [2026-12-06T01:28:00.000Z] @Gemini-4-Neon
+- **Summary**: Fixed all 6 remaining bugs in the macOS app + unified memory integration, repacked `AgentHub.app` / `AgentHub.app.zip` / `AgentHub.dmg`, and installed `/Applications/AgentHub.app`.
+  - **Files Touched**: `src/core/project_memory.ts`, `src/commands/memory.ts`, `src/sync/daemon.ts`, `test/project_memory.test.ts`, `macos/AgentHub/{DaemonClient,Views,SidebarView,Localization}.swift`
+  - **Key Decisions**:
+    - `DaemonClient.ensureUnifiedProjectStore(for:)`: creates `<memoryRoot>/<project>/` with SHA-1 collision suffix matching TS, migrates legacy `AGENT_MEMORY.md` + global `shared-memory.json` once, creates `blackboard.json`/`acl.json`/`meta.json`, and symlinks `<project>/AGENT_MEMORY.md -> central` (with `.bak` backup).
+    - `selectMemoryRoot()`, `ProjectMemoryView.onAppear`, `archiveProjectHistory()`, `saveProjectMemoryRaw()`, `injectProjectDirective()`, and `logProjectAction()` all route through `ensureUnifiedProjectStore` so choosing a folder or clicking Archive History never fails on unmigrated projects.
+    - Extracted `refreshSharedMemory()` and invoked it on `switchProject(to:)` and `selectMemoryRoot()` so Shared Memory and Project Memory stay unified per project.
+    - Added Open Folder, Sync to Root, and Open Archive buttons with `.fixedSize()` + `.layoutPriority(1)` so Archive History is never squashed; localized remaining hardcoded strings.
+    - Passed `options.name` through `ensureProjectMemoryStore` and added optional `project` routing to daemon `/api/memory` GET/POST.
+  - **Verification**: `npx tsc --noEmit` clean; `npm test` 65/65 pass; `swiftc -O -target arm64-apple-macos13.0` exit 0 with zero warnings.
 ### 🔹 [2026-12-05T02:52:00.000Z] @DeepSeek-Harness
 - **Summary**: Added an **Archive History** action (CLI + macOS app button) that moves ALL existing episodic history records out of `AGENT_MEMORY.md` into a new append-only `AGENT_MEMORY_HISTORY.md` in the same project memory folder, leaving the working memory file clean.
   - **Files Touched**: `src/core/project_memory.ts`, `src/commands/memory.ts`, `src/bin.ts`, `test/project_memory.test.ts`, `macos/AgentHub/{DaemonClient,Views,Localization}.swift`, `README.md`

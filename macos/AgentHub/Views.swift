@@ -1602,20 +1602,42 @@ public struct ProjectMemoryView: View {
 
                 // 1b. Centralized Memory Root Card
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
+                    HStack(spacing: 8) {
                         Image(systemName: "externaldrive.badge.folder")
                             .foregroundColor(.orange)
                             .font(.headline)
                         Text(L10n.tr(.memoryRootTitle))
                             .font(.headline)
                         Spacer()
+                        if client.memoryRootPath != nil {
+                            Button(action: {
+                                _ = client.ensureUnifiedProjectStore(for: client.currentProjectPath)
+                                client.refreshSharedMemory()
+                                client.refreshProjectMemory()
+                                memoryProjectCount = client.listMemoryProjects().count
+                                showStatusToast("✔ " + L10n.tr(.btnMigrateNow))
+                            }) {
+                                Label(L10n.tr(.btnMigrateNow), systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            .buttonStyle(.bordered)
+                            .fixedSize()
+
+                            Button(action: {
+                                client.openMemoryFolder(path: client.memoryRootPath)
+                            }) {
+                                Label(L10n.tr(.btnOpenFolder), systemImage: "folder")
+                            }
+                            .buttonStyle(.bordered)
+                            .fixedSize()
+                        }
                         Button(action: {
                             client.selectMemoryRoot()
                             memoryProjectCount = client.listMemoryProjects().count
                         }) {
                             Label(L10n.tr(.btnChooseMemoryRoot), systemImage: "folder.badge.plus")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderedProminent)
+                        .fixedSize()
                     }
 
                     HStack(spacing: 8) {
@@ -1641,6 +1663,14 @@ public struct ProjectMemoryView: View {
                                 .foregroundColor(.secondary)
                                 .textSelection(.enabled)
                             Spacer()
+                            Button(action: {
+                                client.openMemoryFolder(path: projectMemDir)
+                            }) {
+                                Image(systemName: "arrow.up.forward.square")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.tr(.btnOpenFolder))
                         }
                     }
                 }
@@ -1758,13 +1788,31 @@ public struct ProjectMemoryView: View {
                             }
 
                             // Move all existing history records into a new archive file
-                            Button(action: {
-                                _ = client.archiveProjectHistory()
-                            }) {
-                                Label(L10n.tr(.btnArchiveHistory), systemImage: "archivebox")
+                            HStack(spacing: 6) {
+                                Button(action: {
+                                    if client.archiveProjectHistory() {
+                                        memoryProjectCount = client.listMemoryProjects().count
+                                        showStatusToast("✔ " + L10n.tr(.btnArchiveHistory))
+                                    }
+                                }) {
+                                    Label(L10n.tr(.btnArchiveHistory), systemImage: "archivebox")
+                                }
+                                .buttonStyle(.bordered)
+                                .fixedSize()
+                                .help(L10n.tr(.btnArchiveHistory))
+
+                                if client.hasArchiveHistory() {
+                                    Button(action: {
+                                        client.openArchiveHistoryFile()
+                                    }) {
+                                        Label(L10n.tr(.btnOpenArchive), systemImage: "doc.text.magnifyingglass")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .fixedSize()
+                                    .help(L10n.tr(.btnOpenArchive))
+                                }
                             }
-                            .buttonStyle(.bordered)
-                            .help(L10n.tr(.btnArchiveHistory))
+                            .layoutPriority(1)
                         }
 
                         // Actions List
@@ -1774,6 +1822,7 @@ public struct ProjectMemoryView: View {
                                     .foregroundColor(.secondary)
                                 Button(L10n.tr(.btnInitProjectMemory)) {
                                     client.injectFocusinPrompt()
+                                    memoryProjectCount = client.listMemoryProjects().count
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
@@ -1796,7 +1845,7 @@ public struct ProjectMemoryView: View {
                         title: L10n.tr(.tabSemantic),
                         icon: "brain.fill",
                         color: .blue,
-                        content: client.currentSectors.semanticMemory.isEmpty ? "尚未記錄架構與技術棧 facts。" : client.currentSectors.semanticMemory
+                        content: client.currentSectors.semanticMemory.isEmpty ? L10n.tr(.emptySemanticMemory) : client.currentSectors.semanticMemory
                     )
 
                 case 2:
@@ -1805,7 +1854,7 @@ public struct ProjectMemoryView: View {
                         title: L10n.tr(.tabProcedural),
                         icon: "wrench.and.screwdriver.fill",
                         color: .green,
-                        content: client.currentSectors.proceduralRules.isEmpty ? "尚未記錄工作流程與防踩坑規範。" : client.currentSectors.proceduralRules
+                        content: client.currentSectors.proceduralRules.isEmpty ? L10n.tr(.emptyProceduralRules) : client.currentSectors.proceduralRules
                     )
 
                 case 3:
@@ -2010,12 +2059,17 @@ public struct ProjectMemoryView: View {
             NewProjectPromptTemplateSheet()
         }
         .onAppear {
-            memoryProjectCount = client.listMemoryProjects().count
             // Force the folder picker on first use when no memory root is configured.
             if (client.memoryRootPath ?? "").isEmpty {
                 _ = client.ensureMemoryRoot()
-                memoryProjectCount = client.listMemoryProjects().count
+            } else if let centralDir = client.memoryProjectDir(for: client.currentProjectPath),
+                      !FileManager.default.fileExists(atPath: "\(centralDir)/AGENT_MEMORY.md"),
+                      FileManager.default.fileExists(atPath: "\(client.currentProjectPath)/AGENT_MEMORY.md") {
+                _ = client.ensureUnifiedProjectStore(for: client.currentProjectPath)
+                client.refreshSharedMemory()
+                client.refreshProjectMemory()
             }
+            memoryProjectCount = client.listMemoryProjects().count
         }
     }
 }

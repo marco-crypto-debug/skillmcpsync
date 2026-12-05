@@ -428,3 +428,25 @@ test('ProjectMemoryManager: archiveHistory reports nothing to archive when empty
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('ensureProjectMemoryStore: honors custom projectName in AGENT_MEMORY.md and meta.json', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unified-custom-name-'));
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = path.join(tmpDir, 'config');
+  try {
+    const root = path.join(tmpDir, 'memories');
+    setMemoryRootPath(root);
+    const projectDir = path.join(tmpDir, 'my-repo');
+    fs.mkdirSync(projectDir, { recursive: true });
+
+    const store = ensureProjectMemoryStore(projectDir, undefined, 'Custom Display Name');
+    const content = fs.readFileSync(store.memoryFile, 'utf8');
+    const meta = JSON.parse(fs.readFileSync(store.metaFile, 'utf8'));
+    assert.match(content, /Project Agent Memory: Custom Display Name/);
+    assert.equal(meta.name, 'Custom Display Name');
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

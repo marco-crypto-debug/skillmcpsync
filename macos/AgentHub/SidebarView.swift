@@ -96,7 +96,7 @@ public struct SidebarView: View {
                     Circle()
                         .fill(client.isConnected ? Color.green : Color.blue)
                         .frame(width: 8, height: 8)
-                    Text(client.isConnected ? "Daemon Online" : "Direct Native Bridge")
+                    Text(client.isConnected ? L10n.tr(.statusDaemonOnline) : L10n.tr(.statusDirectBridge))
                         .font(.caption2)
                         .foregroundColor(.secondary)
                     Spacer()

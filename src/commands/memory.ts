@@ -510,7 +510,7 @@ export function memoryProjectInitCommand(
 
   // Create the full unified store: AGENT_MEMORY.md + shared-memory.json +
   // blackboard.json + acl.json + meta.json, all in one project folder.
-  const store = ensureProjectMemoryStore(dir, globalMemoryDir);
+  const store = ensureProjectMemoryStore(dir, globalMemoryDir, options.name);
 
   const mgr = new ProjectMemoryManager(dir, 'AGENT_MEMORY.md', { memoryRoot: root });
   if (options.rules !== false) {

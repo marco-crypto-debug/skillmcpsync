@@ -7,6 +7,8 @@ import { SecretManager } from '../core/secrets.js';
 import { SyncManager, sync_all_resources } from './sync_manager.js';
 import { FileLock } from './file_lock.js';
 import { AccessControl, SharedMemoryPool, Blackboard } from '../core/memory.js';
+import { VaultManager } from '../core/vault.js';
+import { resolveProjectMemoryDir, ensureProjectMemoryStore } from '../core/project_memory.js';
 import { CanonicalMcpServer, CanonicalSkill } from '../core/types.js';
 
 export interface DaemonOptions {
@@ -234,11 +236,25 @@ export class SyncDaemon {
             return;
           }
 
+          const resolveMemoryVault = (projectPath?: string | null): VaultManager => {
+            if (projectPath && projectPath.trim()) {
+              const projectMemDir = resolveProjectMemoryDir(projectPath.trim());
+              if (projectMemDir) {
+                ensureProjectMemoryStore(projectPath.trim(), path.join(this.vaultPath, 'memory'));
+                const projectVault = new VaultManager(this.vaultPath, { memoryDir: projectMemDir });
+                projectVault.ensureStructure();
+                return projectVault;
+              }
+            }
+            return vault;
+          };
+
           if (pathname === '/api/memory' && req.method === 'GET') {
-            const memData = vault.readSharedMemory();
-            const blackboard = vault.readBlackboard();
+            const targetVault = resolveMemoryVault(url.searchParams.get('project'));
+            const memData = targetVault.readSharedMemory();
+            const blackboard = targetVault.readBlackboard();
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ memory: memData, blackboard }));
+            res.end(JSON.stringify({ memory: memData, blackboard, memoryDir: targetVault.getMemoryDir() }));
             return;
           }
 
@@ -258,16 +274,19 @@ export class SyncDaemon {
               return;
             }
 
+            const projectParam = typeof data.project === 'string' ? data.project : url.searchParams.get('project');
+            const targetVault = resolveMemoryVault(projectParam);
+
             // Serialize the read-modify-write cycle against other agents/daemons.
-            const memoryFile = path.join(this.vaultPath, 'memory', 'shared-memory.json');
+            const memoryFile = path.join(targetVault.getMemoryDir(), 'shared-memory.json');
             await FileLock.withLock(
               memoryFile,
               async () => {
-                const rawAcl = vault.readAccessControl();
+                const rawAcl = targetVault.readAccessControl();
                 const acl = Object.keys(rawAcl).length > 0
                   ? new AccessControl(rawAcl)
                   : AccessControl.createDefaultTeamACL();
-                const pool = new SharedMemoryPool(acl, 'last_write_wins', vault.readSharedMemory());
+                const pool = new SharedMemoryPool(acl, 'last_write_wins', targetVault.readSharedMemory());
                 const conflictsBefore = pool.getConflicts().length;
 
                 try {
@@ -282,13 +301,13 @@ export class SyncDaemon {
                     }
                   );
                   const blackboard = new Blackboard(pool);
-                  vault.writeSharedMemory(pool.exportData());
-                  vault.writeBlackboard(blackboard.getState());
+                  targetVault.writeSharedMemory(pool.exportData());
+                  targetVault.writeBlackboard(blackboard.getState());
                   res.writeHead(200, { 'Content-Type': 'application/json' });
-                  res.end(JSON.stringify({ success: true, entry }));
+                  res.end(JSON.stringify({ success: true, entry, memoryDir: targetVault.getMemoryDir() }));
                 } catch (writeErr: any) {
                   if (pool.getConflicts().length > conflictsBefore) {
-                    vault.writeSharedMemory(pool.exportData());
+                    targetVault.writeSharedMemory(pool.exportData());
                   }
                   const statusCode = String(writeErr.message).includes('[AccessControl]') ? 403 : 409;
                   res.writeHead(statusCode, { 'Content-Type': 'application/json' });

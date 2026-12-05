@@ -147,6 +147,13 @@ public struct L10n {
         case memoryRootNotSet
         case btnChooseMemoryRoot
         case btnArchiveHistory
+        case btnOpenFolder
+        case btnOpenArchive
+        case btnMigrateNow
+        case statusDaemonOnline
+        case statusDirectBridge
+        case emptySemanticMemory
+        case emptyProceduralRules
         case memoryRootProjectsCount(Int)
 
         // OpenMemory & Recent Projects Enhanced Keys
@@ -701,6 +708,48 @@ public struct L10n {
                 case .traditionalChinese: return "封存歷史"
                 case .simplifiedChinese: return "归档历史"
                 case .english: return "Archive History"
+                }
+            case .btnOpenFolder:
+                switch lang {
+                case .traditionalChinese: return "開啟資料夾"
+                case .simplifiedChinese: return "打开文件夹"
+                case .english: return "Open Folder"
+                }
+            case .btnOpenArchive:
+                switch lang {
+                case .traditionalChinese: return "檢視封存檔"
+                case .simplifiedChinese: return "查看归档"
+                case .english: return "Open Archive"
+                }
+            case .btnMigrateNow:
+                switch lang {
+                case .traditionalChinese: return "同步到主資料夾"
+                case .simplifiedChinese: return "同步到主文件夹"
+                case .english: return "Sync to Root"
+                }
+            case .statusDaemonOnline:
+                switch lang {
+                case .traditionalChinese: return "背景服務已連線"
+                case .simplifiedChinese: return "后台服务已连接"
+                case .english: return "Daemon Online"
+                }
+            case .statusDirectBridge:
+                switch lang {
+                case .traditionalChinese: return "原生直連模式"
+                case .simplifiedChinese: return "原生直连模式"
+                case .english: return "Direct Native Bridge"
+                }
+            case .emptySemanticMemory:
+                switch lang {
+                case .traditionalChinese: return "尚未記錄架構與技術棧 facts。"
+                case .simplifiedChinese: return "尚未记录架构与技术栈信息。"
+                case .english: return "No architecture or tech stack facts recorded yet."
+                }
+            case .emptyProceduralRules:
+                switch lang {
+                case .traditionalChinese: return "尚未記錄工作流程與防踩坑規範。"
+                case .simplifiedChinese: return "尚未记录工作流程与防踩坑规范。"
+                case .english: return "No workflow or procedural rules recorded yet."
                 }
             case .memoryRootProjectsCount(let count):
                 switch lang {

@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import AppKit
 import SwiftUI
+import CryptoKit
 
 /// Thread-safe one-shot continuation gate used by the CLI sync watchdog.
 private final class SyncContinuationGate: @unchecked Sendable {
@@ -307,7 +308,9 @@ public class DaemonClient: ObservableObject {
         currentProjectPath = newPath
         UserDefaults.standard.set(newPath, forKey: "active_project_path_v2")
         addOrUpdateRecent(path: newPath)
+        refreshSharedMemory()
         refreshProjectMemory()
+        updateOverview()
         addLog("📂 切換當前專案至：\(newPath)")
     }
 
@@ -429,8 +432,13 @@ public class DaemonClient: ObservableObject {
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
         saveMemoryRootPath(url.path)
+        // Immediately create/migrate the current project's unified store so the
+        // chosen root folder is populated right away (no empty folder surprise).
+        _ = ensureUnifiedProjectStore(for: currentProjectPath)
+        refreshSharedMemory()
         refreshProjectMemory()
-        showToast("✔ 已設定記憶主資料夾")
+        updateOverview()
+        showToast("✔ 已設定記憶主資料夾並同步專案記憶")
     }
 
     /// Forces the folder picker on first use. Returns whether a root is now set.
@@ -446,28 +454,73 @@ public class DaemonClient: ObservableObject {
         return false
     }
 
-    /// Returns `<root>/<sanitized project basename>` when a root is configured.
+    private static func shortSha1Hex(_ input: String) -> String {
+        let digest = Insecure.SHA1.hash(data: Data(input.utf8))
+        return digest.prefix(3).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Returns `<root>/<sanitized project basename>` (with a 6-char SHA-1 suffix
+    /// on basename collisions, matching TypeScript `MemoryRootManager.resolveProjectDir`).
     public func memoryProjectDir(for projectPath: String) -> String? {
         guard let root = memoryRootPath?.trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty else {
             return nil
         }
-        let name = URL(fileURLWithPath: projectPath).lastPathComponent
-        return "\(root)/\(Self.sanitizeProjectName(name))"
+        let resolvedProject = URL(fileURLWithPath: projectPath).standardizedFileURL.path
+        let base = Self.sanitizeProjectName(URL(fileURLWithPath: resolvedProject).lastPathComponent)
+        let baseDir = "\(root)/\(base)"
+        let metaPath = "\(baseDir)/meta.json"
+        if let data = FileManager.default.contents(atPath: metaPath),
+           let meta = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let existingProject = meta["projectPath"] as? String,
+           URL(fileURLWithPath: existingProject).standardizedFileURL.path != resolvedProject {
+            let hash = Self.shortSha1Hex(resolvedProject)
+            return "\(root)/\(base)-\(hash)"
+        }
+        return baseDir
     }
 
-    /// Creates the central project folder (and meta.json) if needed, returning its path.
+    /// Ensures `<projectPath>/AGENT_MEMORY.md` is a symlink pointing to `centralFile`.
+    /// Backs up any existing real file to `.bak` first so no data is ever lost.
+    private func ensureProjectSymlink(linkPath: String, targetPath: String) {
+        let fm = FileManager.default
+        let resolvedTarget = URL(fileURLWithPath: targetPath).standardizedFileURL.path
+        if let attrs = try? fm.attributesOfItem(atPath: linkPath) {
+            let fileType = attrs[.type] as? FileAttributeType
+            if fileType == .typeSymbolicLink {
+                if let dest = try? fm.destinationOfSymbolicLink(atPath: linkPath) {
+                    let resolvedDest = URL(fileURLWithPath: dest, relativeTo: URL(fileURLWithPath: linkPath).deletingLastPathComponent()).standardizedFileURL.path
+                    if resolvedDest == resolvedTarget { return }
+                }
+                try? fm.removeItem(atPath: linkPath)
+            } else {
+                let backupPath = "\(linkPath).bak"
+                if !fm.fileExists(atPath: backupPath) {
+                    try? fm.copyItem(atPath: linkPath, toPath: backupPath)
+                }
+                try? fm.removeItem(atPath: linkPath)
+            }
+        }
+        try? fm.createSymbolicLink(atPath: linkPath, withDestinationPath: resolvedTarget)
+    }
+
+    /// Creates and initializes the unified per-project memory folder:
+    /// `AGENT_MEMORY.md`, `shared-memory.json`, `blackboard.json`, `acl.json`, `meta.json`,
+    /// migrates any existing legacy `AGENT_MEMORY.md` + global `shared-memory.json` once,
+    /// and links `<project>/AGENT_MEMORY.md` to the central file.
     @discardableResult
-    private func ensureCentralProjectDir(for projectPath: String) -> String? {
+    public func ensureUnifiedProjectStore(for projectPath: String) -> String? {
         guard let dir = memoryProjectDir(for: projectPath) else { return nil }
+        let fm = FileManager.default
+        let resolvedProject = URL(fileURLWithPath: projectPath).standardizedFileURL.path
         do {
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            let now = ISO8601DateFormatter().string(from: Date())
             let metaPath = "\(dir)/meta.json"
-            if !FileManager.default.fileExists(atPath: metaPath) {
-                let now = ISO8601DateFormatter().string(from: Date())
+            if !fm.fileExists(atPath: metaPath) {
                 let meta: [String: Any] = [
-                    "name": URL(fileURLWithPath: projectPath).lastPathComponent,
+                    "name": URL(fileURLWithPath: resolvedProject).lastPathComponent,
                     "folderName": (dir as NSString).lastPathComponent,
-                    "projectPath": projectPath,
+                    "projectPath": resolvedProject,
                     "createdAt": now,
                     "updatedAt": now
                 ]
@@ -475,11 +528,84 @@ public class DaemonClient: ObservableObject {
                     try? data.write(to: URL(fileURLWithPath: metaPath), options: .atomic)
                 }
             }
+
+            // Migrate existing in-project AGENT_MEMORY.md into the central folder if present.
+            let centralMem = "\(dir)/AGENT_MEMORY.md"
+            let legacyMem = "\(resolvedProject)/AGENT_MEMORY.md"
+            if !fm.fileExists(atPath: centralMem), fm.fileExists(atPath: legacyMem) {
+                if let attrs = try? fm.attributesOfItem(atPath: legacyMem),
+                   (attrs[.type] as? FileAttributeType) != .typeSymbolicLink {
+                    try? fm.copyItem(atPath: legacyMem, toPath: centralMem)
+                }
+            }
+            if fm.fileExists(atPath: centralMem) {
+                ensureProjectSymlink(linkPath: legacyMem, targetPath: centralMem)
+            }
+
+            // Ensure shared-memory.json exists (one-time import from global vault).
+            let sharedMemPath = "\(dir)/shared-memory.json"
+            if !fm.fileExists(atPath: sharedMemPath) {
+                let home = fm.homeDirectoryForCurrentUser.path
+                let globalCandidates = [
+                    "\(agentHubPath)/memory/shared-memory.json",
+                    "\(home)/.config/skillmcpsync/vault/memory/shared-memory.json"
+                ]
+                var copied = false
+                for src in globalCandidates where fm.fileExists(atPath: src) {
+                    if (try? fm.copyItem(atPath: src, toPath: sharedMemPath)) != nil {
+                        copied = true
+                        break
+                    }
+                }
+                if !copied {
+                    let emptyShared: [String: Any] = [
+                        "version": "1.0.0",
+                        "updatedAt": now,
+                        "entries": [String: Any](),
+                        "history": [Any](),
+                        "conflicts": [Any]()
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: emptyShared, options: [.prettyPrinted, .sortedKeys]) {
+                        try? data.write(to: URL(fileURLWithPath: sharedMemPath), options: .atomic)
+                    }
+                }
+            }
+
+            let blackboardPath = "\(dir)/blackboard.json"
+            if !fm.fileExists(atPath: blackboardPath) {
+                let bb: [String: Any] = [
+                    "version": "1.0.0",
+                    "updatedAt": now,
+                    "namespaceSummaries": [String: Int]()
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: bb, options: [.prettyPrinted, .sortedKeys]) {
+                    try? data.write(to: URL(fileURLWithPath: blackboardPath), options: .atomic)
+                }
+            }
+
+            let aclPath = "\(dir)/acl.json"
+            if !fm.fileExists(atPath: aclPath) {
+                let defaultAcl: [String: [String: String]] = [
+                    "researcher": ["research": "read_write", "code": "read", "review": "read", "shared": "read_write"],
+                    "coder": ["code": "read_write", "research": "read", "review": "read", "shared": "read_write"],
+                    "reviewer": ["review": "read_write", "research": "read", "code": "read", "shared": "read_write"],
+                    "system": ["*": "read_write"]
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: defaultAcl, options: [.prettyPrinted, .sortedKeys]) {
+                    try? data.write(to: URL(fileURLWithPath: aclPath), options: .atomic)
+                }
+            }
             return dir
         } catch {
             addLog("❌ 建立記憶主資料夾失敗：\(error.localizedDescription)", isError: true)
             return nil
         }
+    }
+
+    /// Creates the central project folder (and unified store) if needed, returning its path.
+    @discardableResult
+    private func ensureCentralProjectDir(for projectPath: String) -> String? {
+        return ensureUnifiedProjectStore(for: projectPath)
     }
 
     /// Lists project memory folders under the root that contain both
@@ -525,6 +651,9 @@ public class DaemonClient: ObservableObject {
 
         do {
             try text.write(toFile: targetPath, atomically: true, encoding: .utf8)
+            if memoryRootPath != nil {
+                ensureProjectSymlink(linkPath: legacyPath, targetPath: targetPath)
+            }
             refreshProjectMemory()
             return true
         } catch {
@@ -621,6 +750,39 @@ public class DaemonClient: ObservableObject {
             addLog("❌ 封存歷史失敗：\(error.localizedDescription)", isError: true)
             showToast("⚠️ 封存歷史失敗")
             return false
+        }
+    }
+
+    /// Returns the path where `AGENT_MEMORY_HISTORY.md` lives for the given project.
+    public func archiveHistoryFilePath(for projectPath: String? = nil) -> String {
+        let target = projectPath ?? currentProjectPath
+        if let dir = memoryProjectDir(for: target) {
+            return "\(dir)/AGENT_MEMORY_HISTORY.md"
+        }
+        return "\(target)/AGENT_MEMORY_HISTORY.md"
+    }
+
+    public func hasArchiveHistory(for projectPath: String? = nil) -> Bool {
+        return FileManager.default.fileExists(atPath: archiveHistoryFilePath(for: projectPath))
+    }
+
+    public func openMemoryFolder(path: String? = nil) {
+        let target = path ?? memoryProjectDir(for: currentProjectPath) ?? memoryRootPath ?? currentProjectPath
+        if FileManager.default.fileExists(atPath: target) {
+            NSWorkspace.shared.open(URL(fileURLWithPath: target))
+        } else if let root = memoryRootPath, FileManager.default.fileExists(atPath: root) {
+            NSWorkspace.shared.open(URL(fileURLWithPath: root))
+        } else {
+            showToast("⚠️ 資料夾尚未建立")
+        }
+    }
+
+    public func openArchiveHistoryFile() {
+        let archivePath = archiveHistoryFilePath(for: currentProjectPath)
+        if FileManager.default.fileExists(atPath: archivePath) {
+            NSWorkspace.shared.open(URL(fileURLWithPath: archivePath))
+        } else {
+            showToast("ℹ️ 尚未建立歷史封存檔")
         }
     }
 
@@ -1153,6 +1315,26 @@ public class DaemonClient: ObservableObject {
 
         // 5. Scan Real Shared Memory — prefer the current project's unified
         // memory folder (everything in one place), then fall back to the vault.
+        refreshSharedMemory()
+
+        // 6. Refresh Project Memory for Current Project
+        refreshProjectMemory()
+
+        // 7. Update Overview
+        updateOverview()
+
+        // 8. Keep daemon connectivity state fresh (launch / manual refresh)
+        Task { await checkDaemonConnection() }
+    }
+
+    public func setProjectPath(_ newPath: String) {
+        switchProject(to: newPath)
+    }
+
+    /// Reloads shared memory entries from the current project's unified memory
+    /// folder first, falling back to the global vault when no project store exists.
+    public func refreshSharedMemory() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
         var candidateMemPaths: [String] = []
         if let projectMemDir = memoryProjectDir(for: currentProjectPath) {
             candidateMemPaths.append("\(projectMemDir)/shared-memory.json")
@@ -1203,23 +1385,13 @@ public class DaemonClient: ObservableObject {
             self.memoryEntries = loadedEntries.sorted(by: { $0.timestamp > $1.timestamp })
             if let pads = json["scratchpads"] as? [String: [String]] {
                 self.scratchpadNotes = pads
+            } else {
+                self.scratchpadNotes = [:]
             }
         } else {
             self.memoryEntries = []
+            self.scratchpadNotes = [:]
         }
-
-        // 6. Refresh Project Memory for Current Project
-        refreshProjectMemory()
-
-        // 7. Update Overview
-        updateOverview()
-
-        // 8. Keep daemon connectivity state fresh (launch / manual refresh)
-        Task { await checkDaemonConnection() }
-    }
-
-    public func setProjectPath(_ newPath: String) {
-        switchProject(to: newPath)
     }
 
     // MARK: - Robust Project Memory Parser & Cognitive Sectors
@@ -1649,6 +1821,18 @@ public class DaemonClient: ObservableObject {
         let rawName = URL(fileURLWithPath: targetDir).lastPathComponent
         let projectName = rawName.isEmpty ? "Project" : rawName
         var failedPaths = Set<String>()
+
+        // When a centralized memory root is configured, ensure the unified folder
+        // exists first so rules point to the canonical central path.
+        let centralDir = memoryRootPath != nil ? ensureUnifiedProjectStore(for: targetDir) : nil
+        let canonicalMemFile = centralDir.map { "\($0)/AGENT_MEMORY.md" } ?? "\(targetDir)/AGENT_MEMORY.md"
+        let centralDirectiveNote = centralDir != nil
+            ? "\n> 7. **集中式記憶主資料夾 (Centralized Memory Root)**：本專案記憶本體位於 `\(canonicalMemFile)`，專案根目錄的 `AGENT_MEMORY.md` 為指向它的符號連結。"
+            : ""
+        let centralMandatoryNote = centralDir != nil
+            ? "\n> 3. **Centralized memory root**: this project's canonical memory file is `\(canonicalMemFile)`. A symlink at the project root points to it."
+            : ""
+
         let directive = """
         # 🎯 \(projectName) 專案 Agent 開工核心準則 (\(projectName) Agent Directive)
         > ⚠️ **所有 Agent (OpenCode / Claude / Cursor / Windsurf) 必讀核心約束：**
@@ -1666,7 +1850,7 @@ public class DaemonClient: ObservableObject {
         > 5. **重要決策自動記入歷程時間軸**：
         >    - 每完成一輪重要決策、找到 bug 根因、確認架構選擇，自動寫入 `AGENT_MEMORY.md`（標記來源 Agent）。
         > 6. **長期高價值原則**：
-        >    - 不要記瑣碎對話，只存長期有用知識。
+        >    - 不要記瑣碎對話，只存長期有用知識。\(centralDirectiveNote)
         """
 
         let mandatoryInstruction = """
@@ -1674,7 +1858,7 @@ public class DaemonClient: ObservableObject {
         > **CRITICAL WORKFLOW RULE FOR ALL CODING AGENTS (OpenCode, Claude Code, Cursor, Windsurf, Copilot):**
         > 1. **BEFORE executing tasks or generating code**: ALWAYS inspect and read `AGENT_MEMORY.md` in the project root.
         >    Review what previous agents did, active architectural decisions, and known gotchas.
-        > 2. **AFTER completing tasks or making design choices**: Log your actions into the Episodic Action Timeline in `AGENT_MEMORY.md`.
+        > 2. **AFTER completing tasks or making design choices**: Log your actions into the Episodic Action Timeline in `AGENT_MEMORY.md`.\(centralMandatoryNote)
         """
 
         for ruleFile in ["\(targetDir)/CLAUDE.md", "\(targetDir)/.cursorrules", "\(targetDir)/.windsurfrules"] {
@@ -1732,8 +1916,8 @@ public class DaemonClient: ObservableObject {
             failedPaths.insert(opencodeRulePath)
         }
 
-        // Ensure AGENT_MEMORY.md exists
-        let memFile = "\(targetDir)/AGENT_MEMORY.md"
+        // Ensure AGENT_MEMORY.md exists in the canonical location (centralized when root is set)
+        let memFile = canonicalMemFile
         if !FileManager.default.fileExists(atPath: memFile) {
             let initial = """
             # 🧠 Project Agent Memory: \(projectName)
@@ -1785,7 +1969,11 @@ public class DaemonClient: ObservableObject {
                 failedPaths.insert(memFile)
             }
         }
+        if centralDir != nil, FileManager.default.fileExists(atPath: canonicalMemFile) {
+            ensureProjectSymlink(linkPath: "\(targetDir)/AGENT_MEMORY.md", targetPath: canonicalMemFile)
+        }
 
+        refreshSharedMemory()
         refreshProjectMemory()
         if failedPaths.isEmpty {
             addLog("✔ 已將 \(projectName) 開工準則與強制閱讀規則注入至: \(targetDir)", isSuccess: true)
